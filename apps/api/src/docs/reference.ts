@@ -124,7 +124,7 @@ export const endpoints: ApiEndpoint[] = [
   e('minecraft', 'PATCH', `${admin}/accounts/:id/minecraft-profile`, bi('管理 Minecraft UUID', 'Manage a Minecraft UUID'), 'root', json('uuid, skinUrl?, capeUrl?, source?: "local" | "mojang" | "upstream"'), '200 { ok, id, minecraftUuid, uuidSource }'),
   e('minecraft', 'GET', `${account}/mojang/device-code`, bi('发起微软设备授权', 'Start Microsoft device authorization'), 'account', none, '200 device-code response', undefined, bi('站点需启用 Mojang 集成并配置 Client ID。', 'The site must enable Mojang integration and configure a client ID.')),
   e('minecraft', 'POST', `${account}/mojang/poll`, bi('完成微软授权并同步档案', 'Complete Microsoft authorization and sync profile'), 'account', json('deviceCode'), '200 { ok, account: { id, minecraftUuid, skinUrl, capeUrl, uuidSource, name } }'),
-  e('downloads', 'GET', '/api/maven/index', bi('Maven 版本目录', 'Maven releases'), 'public', query('cursor?'), '200 { entries, cursor }'),
+  e('downloads', 'GET', '/api/maven/index', bi('Maven 版本目录', 'Maven releases'), 'public', query('cursor?'), '200 { entries, objects, cursor }'),
   e('downloads', 'GET', '/api/maven/releases/*', bi('Maven 文件（支持 HEAD）', 'Maven files (HEAD supported)'), 'public', none, '200 binary / 304 / 404'),
   e('minecraft', 'GET', '/api/ygg/', bi('Yggdrasil 服务元信息', 'Yggdrasil service metadata'), 'public', none, '200 Yggdrasil metadata'),
   ...['server-config', 'config', 'server'].map(path => e('minecraft', 'GET', `/api/ygg/${path}`, bi('Minecraft 服务端接入配置', 'Minecraft server configuration'), 'public', none, '200 server configuration')),

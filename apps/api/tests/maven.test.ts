@@ -13,7 +13,7 @@ test('only public Maven release files and coordinates are accessible', async () 
     get: async (id: string) => id === key ? { ...meta, body: 'jar' } : null,
     list: async ({ prefix: actual }: { prefix: string }) => {
       assert.equal(actual, prefix)
-      return { objects: [{ key }, { key: prefix + path + '.pom' }], truncated: false }
+      return { objects: [{ key, ...meta }, { key: prefix + path + '.pom', ...meta }, { key: key + '.sha256', ...meta }, { key: prefix + 'private/test/.env' }], truncated: false }
     },
   } as unknown as R2Bucket }
   const request = (file: string, init = {}) => app.request('/api/maven/releases/' + file, init, env)
@@ -28,5 +28,7 @@ test('only public Maven release files and coordinates are accessible', async () 
   assert.equal((await request('cc/sirrus/unknown.jar')).status, 404)
   assert.equal((await request(path + '.env')).status, 404)
   const index = await app.request('/api/maven/index', {}, env)
-  assert.deepEqual(await index.json(), { entries: [{ group: 'cc.sirrus', artifact: 'demo', version: '1', path: path + '.pom', jar }], cursor: null })
+  assert.equal((await request('cc/sirrus/')).headers.get('location'), '/maven?dir=cc%2Fsirrus')
+  const objects = [jar, path + '.pom', jar + '.sha256'].map(path => ({ path, size: 3, uploaded: meta.uploaded.toISOString() }))
+  assert.deepEqual(await index.json(), { objects, entries: [{ group: 'cc.sirrus', artifact: 'demo', version: '1', path: path + '.pom', jar }], cursor: null })
 })

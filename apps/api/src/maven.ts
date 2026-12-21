@@ -13,6 +13,12 @@ export function registerMaven(app: Hono<AppEnv>) {
     const cursor = c.req.query('cursor')
     const page = await bucket.list({ prefix, cursor, limit: 500 })
     const files = new Set(page.objects.map(item => item.key))
+    const objects = page.objects.flatMap(obj => {
+      const path = obj.key.slice(prefix.length)
+      const parts = path.split('/')
+      if (parts.length < 3 || !parts.every(p => segment.test(p)) || !file.test(path)) return []
+      return [{ path, size: obj.size, uploaded: obj.uploaded }]
+    })
     const entries = []
     for (const obj of page.objects) {
       const parts = obj.key.slice(prefix.length).split('/')
@@ -23,7 +29,7 @@ export function registerMaven(app: Hono<AppEnv>) {
       const hasJar = files.has(binary) || (cursor && binary < page.objects[0].key && await bucket.head(binary))
       entries.push({ jar: hasJar ? binary.slice(prefix.length) : undefined, group: parts.slice(0, -3).join('.'), artifact, version, path: parts.join('/') })
     }
-    return c.json({ entries, cursor: page.truncated ? page.cursor : null }, 200, { 'Cache-Control': 'public, max-age=60' })
+    return c.json({ entries, objects, cursor: page.truncated ? page.cursor : null }, 200, { 'Cache-Control': 'public, max-age=60' })
   })
 
   app.get(root + '*', async c => {
@@ -31,6 +37,11 @@ export function registerMaven(app: Hono<AppEnv>) {
     if (!bucket) return c.body(null, 503)
     let path: string
     try { path = decodeURIComponent(c.req.path.slice(root.length)) } catch { return c.notFound() }
+    if (path === '' || path.endsWith('/')) {
+      const folder = path.slice(0, -1)
+      if (folder && !folder.split('/').every(p => segment.test(p))) return c.notFound()
+      return c.redirect('/maven?dir=' + encodeURIComponent(folder))
+    }
     const parts = path.split('/')
     if (parts.length < 3 || !parts.every(p => segment.test(p)) || !file.test(path)) return c.notFound()
     const key = prefix + path
