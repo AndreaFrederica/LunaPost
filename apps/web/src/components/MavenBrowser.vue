@@ -74,7 +74,8 @@ const route = useRoute()
 const router = useRouter()
 const name = (s: string) => s.split('/').pop()!
 const parent = (s: string) => s.split('/').slice(0,-1).join('/')
-const dir = computed(() => typeof route.query.dir === 'string' ? route.query.dir : '')
+const active = computed(() => (route.query.repo || 'releases') === props.repo)
+const dir = computed(() => active.value && typeof route.query.dir === 'string' ? route.query.dir : '')
 const link = (path: string) => ({ path: '/maven', query: { repo: props.repo, dir: path || undefined } })
 const share = computed(() => new URL(router.resolve(link(dir.value)).href, location.origin).href)
 const select = (path: string | null) => { if (path != null) void router.push(link(path)) }
@@ -120,8 +121,8 @@ watch(dir, () => {
 const matches = (value: string) => value.toLowerCase().includes((search.value || '').trim().toLowerCase())
 const folders = computed(() => current.value?.children.filter(f => matches(f.label)) || [])
 const visible = computed(() => current.value?.items.filter(f => matches(name(f.path))) || [])
-const selected = computed(() => current.value?.items.find(f => name(f.path) === route.query.file))
-const openFile = (f: Entry) => router.replace({ query: { ...route.query, file: name(f.path) } })
+const selected = computed(() => current.value?.items.find(f => active.value && name(f.path) === route.query.file))
+const openFile = (f: Entry) => router.replace({ query: { ...link(dir.value).query, file: name(f.path) } })
 const closeFile = () => router.replace(link(dir.value))
 const checksum = /\.(sha1|sha256|sha512|md5)$/
 const text = /\.(xml|pom|asc|module)$/
