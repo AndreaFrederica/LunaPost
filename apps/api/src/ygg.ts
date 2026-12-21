@@ -1,4 +1,4 @@
-import type { Hono } from 'hono'
+import { Hono } from 'hono'
 import { createJwt, hashSessionId, verifyJwt, verifyPassword, type AccountStore } from './auth.js'
 
 const normalizeUuid = (value: string) => value.replaceAll('-', '').toLowerCase()
@@ -35,17 +35,26 @@ export function registerYgg(app: Hono<any>, getStore: (c: any) => AccountStore, 
   const getProfile = (c: any, account: any, unsigned = false) => profile(account, unsigned ? undefined : getTextureSigner(c))
   const tokenHash = (token: string) => hashSessionId(token)
   const isRevoked = async (store: AccountStore, token?: string) => !token || await store.isYggTokenRevoked(await tokenHash(token))
-  const revoke = async (store: AccountStore, token?: string) => { if (token) await store.revokeYggToken(await tokenHash(token), null, new Date().toISOString(), null) }
+  const revoke = async (store: AccountStore, token: string, expires: number) => {
+    await store.revokeYggToken(await tokenHash(token), null, new Date().toISOString(), new Date(expires * 1000).toISOString())
+  }
   const rate = new Map<string, { count: number; reset: number }>()
   const allowed = (key: string, max = 30, windowMs = 60_000) => { const now = Date.now(); const previous = rate.get(key); if (!previous || previous.reset <= now) { rate.set(key, { count: 1, reset: now + windowMs }); return true } if (previous.count >= max) return false; previous.count += 1; return true }
   const requestKey = (c: any) => c.req.header('CF-Connecting-IP') || c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
-  const settingsFor = async (c: any) => await getSettings?.(c) ?? { ygg: { enabled: true, allowLocalAccounts: true, accessTokenTtlSeconds: 3600, refreshTokenTtlSeconds: 2592000, upstreams: [] } }
-  const upstreamProfile = async (c: any, uuid: string) => {
+  const settingsCache = new WeakMap<object, Promise<any>>()
+  const settingsFor = async (c: any) => {
+    if (getSettings) {
+      if (!settingsCache.has(c)) settingsCache.set(c, getSettings(c))
+      return settingsCache.get(c)!
+    }
+    return { ygg: { enabled: true, allowLocalAccounts: true, accessTokenTtlSeconds: 3600, refreshTokenTtlSeconds: 2592000, upstreams: [] } }
+  }
+  const upstreamProfile = async (c: any, uuid: string, unsigned: boolean) => {
     const upstreams = enabledUpstreams(await settingsFor(c))
     for (const upstream of upstreams) {
       const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 4_000)
       try {
-        const response = await fetch(upstreamUrl(upstream, 'profileBaseUrl', `sessionserver/session/minecraft/profile/${normalizeUuid(uuid)}`), { signal: controller.signal, headers: { Accept: 'application/json' } })
+        const response = await fetch(upstreamUrl(upstream, 'profileBaseUrl', `sessionserver/session/minecraft/profile/${normalizeUuid(uuid)}?unsigned=${unsigned}`), { signal: controller.signal, headers: { Accept: 'application/json' } })
         if (response.ok) return await response.json()
       } catch { /* try the next mirror */ } finally { clearTimeout(timeout) }
     }
@@ -88,17 +97,40 @@ export function registerYgg(app: Hono<any>, getStore: (c: any) => AccountStore, 
     if (!value || typeof value !== 'object' || typeof value.upstreamId !== 'string' || typeof value.accessToken !== 'string') return null
     return value as FederatedIdentity
   }
+  // Only the game verifier accepts the longer refresh lifetime.
+  const userInfo = async (account: { id: string }) => ({
+    id: /^[a-f0-9]{32}$/i.test(normalizeUuid(account.id)) ? normalizeUuid(account.id) : await uuidForAccount('user:' + account.id),
+    properties: [],
+  })
+  const generation = (c: any, id: string) => getStore(c).getAppSetting('ygg:signout:' + id)
+  const gameSecret = (c: any) => 'lunapost:ygg:v1:' + getSecret(c)
+  const issueGameToken = async (c: any, claims: Parameters<typeof createJwt>[0], clientToken?: string) => {
+    const config = (await settingsFor(c)).ygg
+    const ttl = Number(config?.accessTokenTtlSeconds ?? 3600)
+    return createJwt({ ...claims, generation: claims.ygg ? undefined : await generation(c, claims.sub), jti: crypto.randomUUID(), clientToken,
+      accessUntil: Math.floor(Date.now() / 1000) + ttl,
+    }, gameSecret(c), Math.max(ttl, Number(config?.refreshTokenTtlSeconds ?? 2592000)))
+  }
+  const readGameToken = async (c: any, token?: string, allowRefresh = false) => {
+    if (typeof token !== 'string' || !(await settingsFor(c)).ygg?.enabled) return null
+    const claims = await verifyJwt(token, gameSecret(c)).catch(() => null)
+    if (!claims || typeof claims.accessUntil !== 'number') return null
+    if (!allowRefresh && claims.accessUntil <= Math.floor(Date.now() / 1000)) return null
+    if (!federated(claims) && (await settingsFor(c)).ygg?.allowLocalAccounts === false) return null
+    if (!federated(claims) && claims.generation !== await generation(c, claims.sub!)) return null
+    return claims
+  }
   const makeFederatedToken = async (c: any, upstream: YggUpstream, upstreamResponse: any, fallbackClientToken?: string) => {
-    const selected = upstreamResponse?.selectedProfile ?? upstreamResponse?.availableProfiles?.[0]
+    const selected = upstreamResponse?.selectedProfile
     const profileId = typeof selected?.id === 'string' ? normalizeUuid(selected.id) : crypto.randomUUID().replaceAll('-', '')
     const name = typeof selected?.name === 'string' ? selected.name : 'player'
     const id = upstreamId(upstream)
-    return createJwt({
+    return issueGameToken(c, {
       sub: `ygg:${id}:${profileId}`,
       email: `${name.toLowerCase()}@${id}.ygg`,
       role: 'user',
-      ygg: { upstreamId: id, accessToken: String(upstreamResponse?.accessToken || ''), clientToken: String(upstreamResponse?.clientToken || fallbackClientToken || ''), profile: { id: profileId, name } },
-    }, getSecret(c), Number((await settingsFor(c)).ygg?.accessTokenTtlSeconds ?? 3600))
+      ygg: { upstreamId: id, accessToken: String(upstreamResponse?.accessToken || ''), clientToken: String(upstreamResponse?.clientToken || fallbackClientToken || ''), profile: selected ? { id: profileId, name } : undefined },
+    }, upstreamResponse?.clientToken || fallbackClientToken)
   }
   const forwardAuth = async (c: any, upstream: YggUpstream, path: string, body: unknown) => {
     const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 8_000)
@@ -111,35 +143,45 @@ export function registerYgg(app: Hono<any>, getStore: (c: any) => AccountStore, 
   const forwardSession = async (upstream: YggUpstream, path: string, body?: unknown, query?: string) => {
     const controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 8_000)
     try {
-      const url = `${upstreamUrl(upstream, 'sessionBaseUrl', path)}${query ? `?${query}` : ''}`
+      const url = `${upstreamUrl(upstream, 'sessionBaseUrl', upstream.sessionBaseUrl && upstream.sessionBaseUrl !== upstream.baseUrl ? path : 'sessionserver/' + path)}${query ? `?${query}` : ''}`
       return await readJsonResponse(await fetch(url, { method: body === undefined ? 'GET' : 'POST', signal: controller.signal, headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }))
     } catch {
       return { response: null, payload: null }
     } finally { clearTimeout(timeout) }
   }
-  app.get('/api/ygg/meta', async (c) => {
+  const api = new Hono<any>()
+  const metadata = async (c: any) => {
     if (!(await settingsFor(c)).ygg?.enabled) return error(c, 403, 'Ygg service disabled')
-    const origin = new URL(c.req.url).origin
-    return c.json({ meta: { implementationName: 'Andrea Modpost Yggdrasil', implementationVersion: '0.2.0', serverName: 'Andrea Modpost', feature: { noProfileKey: true, legacySkinDomains: [] } }, skinDomains: [], signaturePublickey: c.env?.YGG_TEXTURE_PUBLIC_KEY || null, services: { authserver: `${origin}/api/ygg/authserver`, sessionserver: `${origin}/api/ygg/sessionserver`, profileserver: `${origin}/api/ygg/api` } }, 200, { 'Cache-Control': 'no-store' })
-  })
+    const root = new URL('/api/ygg/', c.req.url).href
+    if (c.req.path.includes('/meta')) c.header('X-Authlib-Injector-API-Location', root)
+    const publicKey = c.env?.YGG_TEXTURE_PUBLIC_KEY?.replaceAll('\\n', '\n').trim()
+    return c.json({
+      meta: { implementationName: 'LunaPost', implementationVersion: '0.3.0', serverName: 'LunaPost',
+        'feature.non_email_login': true, feature: { noProfileKey: true, legacySkinDomains: [] } },
+      skinDomains: [new URL(root).hostname],
+      ...(publicKey ? { signaturePublickey: publicKey } : {}),
+      services: { authserver: root + 'authserver', sessionserver: root + 'sessionserver', profileserver: root + 'api' },
+    }, 200, { 'Cache-Control': 'no-store' })
+  }
+  for (const path of ['/api/ygg', '/api/ygg/', '/api/ygg/meta', '/api/ygg/meta/']) app.get(path, metadata)
   const serverConfig = async (c: any) => {
     if (!(await settingsFor(c)).ygg?.enabled) return error(c, 403, 'Ygg service disabled')
     const origin = new URL(c.req.url).origin
-    const metadataUrl = `${origin}/api/ygg/meta`
+    const metadataUrl = `${origin}/api/ygg/`
     return c.json({ metadataUrl, authlibInjector: { metadataUrl, javaAgent: `-javaagent:authlib-injector.jar=${metadataUrl}` }, serverProperties: { 'online-mode': 'true', 'prevent-proxy-connections': 'false' }, forwarding: { mode: 'federated', localAccounts: Boolean((await settingsFor(c)).ygg?.allowLocalAccounts), upstreams: enabledUpstreams(await settingsFor(c)).map((item, index) => ({ id: upstreamId(item, index), name: item.name || upstreamId(item, index), priority: Number(item.priority ?? 0) })) } }, 200, { 'Cache-Control': 'no-store' })
   }
   app.get('/api/ygg/server-config', serverConfig)
   app.get('/api/ygg/config', serverConfig)
   app.get('/api/ygg/server', serverConfig)
-  app.post('/api/ygg/authserver/authenticate', async (c) => {
+  api.post('/authserver/authenticate', async (c) => {
     if (!allowed(`auth:${requestKey(c)}`, 10)) return error(c, 429, 'Too many authentication attempts')
     if (!(await settingsFor(c)).ygg?.enabled) return error(c, 403, 'Ygg service disabled')
     const body = await c.req.json().catch(() => null) as { username?: string; password?: string; clientToken?: string; requestUser?: boolean } | null
-    if (!body?.username || !body.password) return error(c, 400, 'Invalid credentials')
+    if (typeof body?.username !== 'string' || !body.username || typeof body.password !== 'string' || !body.password || (body.clientToken !== undefined && typeof body.clientToken !== 'string')) return error(c, 400, 'Invalid credentials')
     const settings = await settingsFor(c); const store = getStore(c); const account = settings.ygg?.allowLocalAccounts === false ? null : (await store.findAccountByEmail(body.username.toLowerCase())) ?? await findByName(store, body.username)
     if (account && await verifyPassword(body.password, account.passwordHash)) {
-      const selected = await getProfile(c, account); const clientToken = body.clientToken || crypto.randomUUID(); const accessToken = await createJwt({ sub: account.id, email: account.email, role: account.role }, getSecret(c), Number(settings.ygg?.accessTokenTtlSeconds ?? 3600))
-      return c.json({ accessToken, clientToken, availableProfiles: [selected], selectedProfile: selected, user: body.requestUser === false ? undefined : { id: account.id, properties: [] } })
+      const selected = await getProfile(c, account); const clientToken = body.clientToken ?? normalizeUuid(crypto.randomUUID()); const accessToken = await issueGameToken(c, { sub: account.id, email: account.email, role: account.role }, clientToken)
+      return c.json({ accessToken, clientToken, availableProfiles: [selected], selectedProfile: selected, user: body.requestUser === true ? await userInfo(account) : undefined })
     }
     for (const upstream of enabledUpstreams(settings)) {
       const forwarded = await forwardAuth(c, upstream, 'authserver/authenticate', body)
@@ -149,42 +191,59 @@ export function registerYgg(app: Hono<any>, getStore: (c: any) => AccountStore, 
     }
     return error(c, 403, 'Invalid credentials')
   })
-  app.post('/api/ygg/authserver/refresh', async (c) => {
-    const body = await c.req.json().catch(() => null) as { accessToken?: string; clientToken?: string; requestUser?: boolean } | null
-    const identity = await verifyJwt(body?.accessToken, getSecret(c)); if (!identity?.sub || await isRevoked(getStore(c), body?.accessToken)) return error(c, 403, 'Invalid token')
-    const federatedIdentity = federated(identity); const settings = await settingsFor(c)
+  api.post('/authserver/refresh', async (c) => {
+    const body = await c.req.json().catch(() => null) as { accessToken?: string; clientToken?: string; requestUser?: boolean; selectedProfile?: { id: string; name: string } } | null
+    const identity = await readGameToken(c, body?.accessToken, true); if (!identity?.sub || await isRevoked(getStore(c), body?.accessToken)) return error(c, 403, 'Invalid token')
+    if (body?.clientToken !== undefined && body.clientToken !== identity.clientToken) return error(c, 403, 'Invalid client token')
+    const federatedIdentity = federated(identity)
     if (federatedIdentity) {
       const upstream = await upstreamById(c, federatedIdentity.upstreamId)
       if (!upstream) return error(c, 403, 'Upstream is no longer configured')
-      const forwarded = await forwardAuth(c, upstream, 'authserver/refresh', { accessToken: federatedIdentity.accessToken, clientToken: body?.clientToken || federatedIdentity.clientToken, requestUser: body?.requestUser })
+      const forwarded = await forwardAuth(c, upstream, 'authserver/refresh', { accessToken: federatedIdentity.accessToken, clientToken: body?.clientToken || federatedIdentity.clientToken, requestUser: body?.requestUser, selectedProfile: body?.selectedProfile })
       if (!forwarded.response?.ok || !forwarded.payload?.accessToken) return error(c, 403, 'Upstream token refresh failed')
       const accessToken = await makeFederatedToken(c, upstream, forwarded.payload, body?.clientToken || federatedIdentity.clientToken)
+      await revoke(getStore(c), body!.accessToken!, identity.exp!)
       return c.json({ ...forwarded.payload, accessToken, clientToken: forwarded.payload.clientToken || body?.clientToken || federatedIdentity.clientToken || crypto.randomUUID() })
     }
     const account = await getStore(c).getAccount(identity.sub); if (!account) return error(c, 403, 'Invalid token')
-    const selected = await getProfile(c, account); const accessToken = await createJwt({ sub: account.id, email: account.email, role: account.role }, getSecret(c), Number(settings.ygg?.accessTokenTtlSeconds ?? 3600))
-    return c.json({ accessToken, clientToken: body?.clientToken || crypto.randomUUID(), availableProfiles: [selected], selectedProfile: selected })
+    if (body?.selectedProfile) return error(c, 403, 'A profile is already selected')
+    const clientToken = String(identity.clientToken)
+    const selected = await getProfile(c, account); const accessToken = await issueGameToken(c, { sub: account.id, email: account.email, role: account.role }, clientToken)
+    await revoke(getStore(c), body!.accessToken!, identity.exp!)
+    return c.json({ accessToken, clientToken, availableProfiles: [selected], selectedProfile: selected,
+      user: body?.requestUser === true ? await userInfo(account) : undefined })
   })
-  app.post('/api/ygg/authserver/validate', async (c) => {
-    const body = await c.req.json().catch(() => null) as { accessToken?: string } | null; const identity = await verifyJwt(body?.accessToken, getSecret(c)); if (!identity || await isRevoked(getStore(c), body?.accessToken)) return error(c, 403, 'Invalid token')
+  api.post('/authserver/validate', async (c) => {
+    const body = await c.req.json().catch(() => null) as { accessToken?: string; clientToken?: string } | null; const identity = await readGameToken(c, body?.accessToken); if (!identity || (body?.clientToken !== undefined && body.clientToken !== identity.clientToken) || await isRevoked(getStore(c), body?.accessToken)) return error(c, 403, 'Invalid token')
     const federatedIdentity = federated(identity)
     if (federatedIdentity) { const upstream = await upstreamById(c, federatedIdentity.upstreamId); if (!upstream) return error(c, 403, 'Upstream is no longer configured'); const forwarded = await forwardAuth(c, upstream, 'authserver/validate', { accessToken: federatedIdentity.accessToken }); if (!forwarded.response?.ok) return error(c, 403, 'Invalid token') }
     return c.body(null, 204)
   })
-  const revokeAndForward = async (c: any, path: 'invalidate' | 'signout') => {
-    const body = await c.req.json().catch(() => null) as { accessToken?: string } | null; const identity = await verifyJwt(body?.accessToken, getSecret(c));
-    if (identity && !await isRevoked(getStore(c), body?.accessToken)) { const federatedIdentity = federated(identity); if (federatedIdentity) { const upstream = await upstreamById(c, federatedIdentity.upstreamId); if (upstream) await forwardAuth(c, upstream, `authserver/${path}`, { accessToken: federatedIdentity.accessToken }) } await revoke(getStore(c), body?.accessToken) }
+  const revokeAndForward = async (c: any, path: 'invalidate') => {
+    const body = await c.req.json().catch(() => null) as { accessToken?: string } | null; const identity = await readGameToken(c, body?.accessToken, true);
+    if (identity && !await isRevoked(getStore(c), body?.accessToken)) { const federatedIdentity = federated(identity); if (federatedIdentity) { const upstream = await upstreamById(c, federatedIdentity.upstreamId); if (upstream) await forwardAuth(c, upstream, `authserver/${path}`, { accessToken: federatedIdentity.accessToken }) } await revoke(getStore(c), body!.accessToken!, identity.exp!) }
     return c.body(null, 204)
   }
-  app.post('/api/ygg/authserver/invalidate', async (c) => revokeAndForward(c, 'invalidate'))
-  app.post('/api/ygg/authserver/signout', async (c) => revokeAndForward(c, 'signout'))
-  app.post('/api/ygg/sessionserver/session/minecraft/join', async (c) => {
+  api.post('/authserver/invalidate', async (c) => revokeAndForward(c, 'invalidate'))
+  api.post('/authserver/signout', async (c) => {
+    if (!allowed('auth:' + requestKey(c), 10)) return error(c, 429, 'Too many authentication attempts')
+    const settings = await settingsFor(c)
+    if (!settings.ygg?.enabled || settings.ygg.allowLocalAccounts === false) return error(c, 403, 'Local accounts disabled')
+    const body = await c.req.json().catch(() => null)
+    if (typeof body?.username !== 'string' || typeof body.password !== 'string') return error(c, 400, 'Invalid credentials')
+    const store = getStore(c)
+    const account = await store.findAccountByEmail(body.username.toLowerCase())
+    if (!account || !await verifyPassword(body.password, account.passwordHash)) return error(c, 403, 'Invalid credentials')
+    await store.setAppSetting('ygg:signout:' + account.id, crypto.randomUUID())
+    return c.body(null, 204)
+  })
+  api.post('/sessionserver/session/minecraft/join', async (c) => {
     const body = await c.req.json().catch(() => null) as { accessToken?: string; selectedProfile?: string; serverId?: string } | null
-    const identity = await verifyJwt(body?.accessToken, getSecret(c)); if (!body?.serverId || !identity?.sub || await isRevoked(getStore(c), body.accessToken)) return error(c, 403, 'Invalid token')
+    const identity = await readGameToken(c, body?.accessToken); if (typeof body?.selectedProfile !== 'string' || !body.selectedProfile || typeof body.serverId !== 'string' || !body.serverId || !identity?.sub || await isRevoked(getStore(c), body.accessToken)) return error(c, 403, 'Invalid token')
     const federatedIdentity = federated(identity)
     if (federatedIdentity) {
       const upstream = await upstreamById(c, federatedIdentity.upstreamId); if (!upstream) return error(c, 403, 'Upstream is no longer configured')
-      if (body.selectedProfile && federatedIdentity.profile?.id && normalizeUuid(body.selectedProfile) !== normalizeUuid(federatedIdentity.profile.id)) return error(c, 403, 'Invalid profile')
+      if (!federatedIdentity.profile?.id || normalizeUuid(body.selectedProfile) !== normalizeUuid(federatedIdentity.profile.id)) return error(c, 403, 'Invalid profile')
       const forwarded = await forwardSession(upstream, 'session/minecraft/join', { accessToken: federatedIdentity.accessToken, selectedProfile: federatedIdentity.profile?.id, serverId: body.serverId })
       return forwarded.response?.ok ? c.body(null, 204) : error(c, forwarded.response?.status === 429 ? 429 : 403, 'Upstream join failed')
     }
@@ -193,7 +252,8 @@ export function registerYgg(app: Hono<any>, getStore: (c: any) => AccountStore, 
     await getStore(c).createYggSession({ id: crypto.randomUUID(), profileId: selected.id, accountId: account.id, serverId: body.serverId, ip: requestKey(c), createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 5 * 60_000).toISOString() })
     return c.body(null, 204)
   })
-  app.get('/api/ygg/sessionserver/session/minecraft/hasJoined', async (c) => {
+  api.get('/sessionserver/session/minecraft/hasJoined', async (c) => {
+    if (!(await settingsFor(c)).ygg?.enabled) return error(c, 403, 'Ygg service disabled')
     const username = c.req.query('username'); const serverId = c.req.query('serverId'); if (!username || !serverId) return error(c, 400, 'Missing username or serverId')
     const store = getStore(c); const account = await findByName(store, username)
     if (account) { const selected = await getProfile(c, account); if (await store.hasYggSession(selected.id, serverId)) return c.json(selected) }
@@ -203,6 +263,9 @@ export function registerYgg(app: Hono<any>, getStore: (c: any) => AccountStore, 
     }
     return c.body(null, 204)
   })
-  app.get('/api/ygg/sessionserver/session/minecraft/profile/:uuid', async (c) => { if (!(await settingsFor(c)).ygg?.enabled) return error(c, 403, 'Ygg service disabled'); const account = await findByUuid(getStore(c), c.req.param('uuid')); const unsigned = c.req.query('unsigned') === 'true'; if (account) return c.json(await getProfile(c, account, unsigned)); const upstream = await upstreamProfile(c, c.req.param('uuid')) as any; return upstream ? c.json(unsigned ? { ...upstream, properties: (upstream.properties ?? []).map((item: any) => ({ name: item.name, value: item.value })) } : upstream) : error(c, 404, 'Profile not found') })
-  app.post('/api/ygg/api/profiles/minecraft', async (c) => { if (!(await settingsFor(c)).ygg?.enabled) return error(c, 403, 'Ygg service disabled'); const names = await c.req.json().catch(() => null) as unknown; if (!Array.isArray(names)) return error(c, 400, 'Expected an array of usernames'); const cleanNames = names.slice(0, 100).filter((name): name is string => typeof name === 'string' && name.length > 0); const result: any[] = []; for (const name of cleanNames) { const account = await findByName(getStore(c), name); if (account) result.push(await getProfile(c, account)) } const missing = cleanNames.filter((name) => !result.some((item: any) => typeof item.name === 'string' && item.name.toLowerCase() === name.toLowerCase())); if (missing.length) result.push(...await upstreamProfilesByName(c, missing)); return c.json(result) })
+  api.get('/sessionserver/session/minecraft/profile/:uuid', async (c) => { if (!(await settingsFor(c)).ygg?.enabled) return error(c, 403, 'Ygg service disabled'); const account = await findByUuid(getStore(c), c.req.param('uuid')); const unsigned = c.req.query('unsigned') !== 'false'; if (account) return c.json(await getProfile(c, account, unsigned)); const upstream = await upstreamProfile(c, c.req.param('uuid'), unsigned) as any; return upstream ? c.json(unsigned ? { ...upstream, properties: (upstream.properties ?? []).map((item: any) => ({ name: item.name, value: item.value })) } : upstream) : c.body(null, 204) })
+  api.post('/api/profiles/minecraft', async (c) => { if (!(await settingsFor(c)).ygg?.enabled) return error(c, 403, 'Ygg service disabled'); const names = await c.req.json().catch(() => null) as unknown; if (!Array.isArray(names)) return error(c, 400, 'Expected an array of usernames'); const cleanNames = names.slice(0, 100).filter((name): name is string => typeof name === 'string' && name.length > 0); const result: any[] = []; for (const name of cleanNames) { const account = await findByName(getStore(c), name); if (account) result.push(await getProfile(c, account)) } const missing = cleanNames.filter((name) => !result.some((item: any) => typeof item.name === 'string' && item.name.toLowerCase() === name.toLowerCase())); if (missing.length) result.push(...await upstreamProfilesByName(c, missing)); return c.json(result.map(({ id, name }) => ({ id, name }))) })
+  // Older clients append protocol paths to the former metadata URL.
+  app.route('/api/ygg', api)
+  app.route('/api/ygg/meta', api)
 }

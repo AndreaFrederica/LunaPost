@@ -10,6 +10,7 @@ import { accountView, createJwt, D1AccountStore, hashApiKey, hashPassword, hashS
 import { registerModrinthCompat } from './modrinth-compat.js'
 import { registerDownloads } from './downloads.js'
 import { R2Storage, StoragePool, TencentCosStorage, type StorageAdapter, type StorageProviderConfig, type StorageSyncResult } from './storage.js'
+import { registerMaven } from './maven.js'
 import { registerYgg } from './ygg.js'
 import { registerMojang } from './mojang.js'
 import { buildDocumentation, documentationMarkdown } from './docs/documentation.js'
@@ -1568,6 +1569,7 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     const account = await getCurrentAccount(c)
     await getAuthStore(c).recordDownload({ ...event, id: crypto.randomUUID(), accountId: account?.id ?? null, createdAt: new Date().toISOString() })
   })
+  registerMaven(app)
   registerYgg(app, (c) => getAuthStore(c), (c) => getJwtSecret(c), (c) => getSiteSettings(c))
   registerMojang(app, (c) => getAuthStore(c), (c) => getCurrentAccount(c), (c) => getSiteSettings(c))
   registerModrinthCompat(app, (c) => getVisibleCatalogFor(c), '/v2')

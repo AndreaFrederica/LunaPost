@@ -20,6 +20,7 @@ export default createRouter({
     { path: '/users/:id', component: UserProfilePage },
     { path: '/organizations/:slug', component: OrganizationPage },
     { path: '/api', component: ApiDocsPage },
+    { path: '/maven', component: () => import('../pages/MavenPage.vue') },
     { path: '/about', component: AboutPage },
     { path: '/auth', component: AuthPage },
     { path: '/setup', component: SetupPage },

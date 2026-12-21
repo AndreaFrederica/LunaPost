@@ -245,10 +245,10 @@ GET /api/v1/projects/:slug/download?game_version=1.21.1&loader=fabric
 - **Mojang / Microsoft 绑定**：账户页通过设备码流程登录 Microsoft，同步 `minecraftUuid`、皮肤与披风；需要在站点设置中启用并配置 Microsoft Client ID。
 - **Yggdrasil 认证代理**：可选开启，提供 `/api/ygg/authserver/*`、`/api/ygg/sessionserver/*` 与档案查询接口，支持站内账户登录、上游聚合（按 `priority` 依次尝试）、令牌吊销与皮肤属性签名。认证请求会先匹配站内账户，失败后按优先级转发到正版兼容的 Yggdrasil/LittleSkin 上游；上游令牌会被包装成本站短期令牌，`join`、`validate`、`invalidate`、`hasJoined` 和档案请求会继续透明转发，因此同一 MC 服务端可以融合多种账户来源。相关设置在后台「Yggdrasil 认证」分区，数据表由 `migrations/0009_ygg.sql` 创建。
 
-MC 服务端使用本站的融合验证时，把 `GET /api/ygg/meta` 的地址交给 authlib-injector；也可以读取 `GET /api/ygg/server-config` 获取完整配置。例如：
+MC 服务端使用本站的融合验证时，把 `GET /api/ygg/` 的地址交给 authlib-injector；也可以读取 `GET /api/ygg/server-config` 获取完整配置。例如：
 
 ```text
-java -javaagent:authlib-injector.jar=https://example.com/api/ygg/meta -jar server.jar
+java -javaagent:authlib-injector.jar=https://example.com/api/ygg/ -jar server.jar
 ```
 
 服务端仍应设置 `online-mode=true`，由 authlib-injector 接管认证。`/api/ygg/server-config` 会返回 metadata 地址、Java Agent 参数、服务端属性和当前启用的上游列表。后台上游的 `baseUrl` 应指向 Yggdrasil 服务根地址；需要拆分路由时可分别填写 `authBaseUrl`、`sessionBaseUrl`、`profileBaseUrl`、`nameLookupBaseUrl`。上游不可用时会继续尝试下一项，全部失败才返回认证失败。
@@ -327,3 +327,26 @@ API 侧测试位于 `apps/api/tests/`。Markdown 渲染行为与安全边界见 
 ## 许可证
 
 [Mozilla Public License 2.0](LICENSE) © AndreaFrederica
+
+## LunaPost Maven
+
+Cloudflare Worker 从 STORAGE 的 `maven/releases/` 前缀提供只读 Maven 仓库。浏览器打开 `/maven`，Gradle 使用固定版本和以下地址。静态构建不含 R2 接口。
+
+```gradle
+repositories {
+    maven {
+        url = uri("https://lunapost.sirrus.cc/api/maven/releases/")
+        content { includeGroup("io.github.andreafrederica") }
+    }
+}
+```
+
+从包含 group 路径的本地 Maven 目录上传单个版本。需要 Python 3.11+、Node、curl、安装好的项目依赖和 Wrangler 的 R2 写入权限。先校验 POM 与已有校验文件，再追加 `--publish` 发布。其他部署可指定 `--bucket` 和 `--origin`。同一坐标应串行发布，避免同时写入。脚本跳过内容相同的文件，拒绝替换已存在的不同内容，最后上传 POM 并逐文件回读验证 SHA-256。脚本不生成签名或动态版本元数据。
+
+```sh
+python scripts/publish-maven.py /path/to/repository io.github.andreafrederica:modularui:3.2.0-nfr.2
+```
+
+## Yggdrasil 登录迁移
+
+使用 `https://lunapost.sirrus.cc/api/ygg/` 作为启动器和服务端的 API 根地址。旧的 `/api/ygg/meta` 仍然可用。首次升级后需重新登录一次。游戏令牌和站点凭据分开验证。默认可用期为 1 小时，之后只能刷新，签发后 30 天未刷新则必须重新登录。刷新成功后旧令牌失效。站内账户通过邮箱和密码调用 signout 可注销全部本地游戏会话。

@@ -603,7 +603,13 @@ export class D1AccountStore implements AccountStore {
   }
   async createYggSession(session: YggSessionRecord) { await drizzle(this.db as unknown as D1Database).insert(yggSessionsTable).values({ id: session.id, accountId: session.accountId, profileId: session.profileId, serverId: session.serverId, ip: session.ip, createdAt: session.createdAt, expiresAt: session.expiresAt }).run() }
   async hasYggSession(profileId: string, serverId: string) { const now = new Date().toISOString(); const orm = drizzle(this.db as unknown as D1Database); await orm.delete(yggSessionsTable).where(lte(yggSessionsTable.expiresAt, now)).run(); const row = await orm.select({ id: yggSessionsTable.id }).from(yggSessionsTable).where(and(eq(yggSessionsTable.profileId, profileId), eq(yggSessionsTable.serverId, serverId), gt(yggSessionsTable.expiresAt, now))).limit(1).get(); return Boolean(row) }
-  async revokeYggToken(tokenHash: string, accountId: string | null, revokedAt: string, expiresAt: string | null) { await drizzle(this.db as unknown as D1Database).insert(yggRevokedTokensTable).values({ tokenHash, accountId, revokedAt, expiresAt }).onConflictDoNothing().run() }
+  async revokeYggToken(tokenHash: string, accountId: string | null, revokedAt: string, expiresAt: string | null) {
+    const orm = drizzle(this.db as unknown as D1Database)
+    await orm.batch([
+      orm.insert(yggRevokedTokensTable).values({ tokenHash, accountId, revokedAt, expiresAt }).onConflictDoNothing(),
+      orm.delete(yggRevokedTokensTable).where(lte(yggRevokedTokensTable.expiresAt, revokedAt)),
+    ])
+  }
   async isYggTokenRevoked(tokenHash: string) { const now = new Date().toISOString(); const row = await drizzle(this.db as unknown as D1Database).select({ tokenHash: yggRevokedTokensTable.tokenHash }).from(yggRevokedTokensTable).where(and(eq(yggRevokedTokensTable.tokenHash, tokenHash), or(isNull(yggRevokedTokensTable.expiresAt), gt(yggRevokedTokensTable.expiresAt, now)))).get(); return Boolean(row) }
   async saveMojangToken(accountId: string, ciphertext: string, updatedAt: string, expiresAt: string | null) { await drizzle(this.db as unknown as D1Database).insert(mojangOauthTokensTable).values({ accountId, refreshTokenCiphertext: ciphertext, createdAt: updatedAt, updatedAt, expiresAt }).onConflictDoUpdate({ target: mojangOauthTokensTable.accountId, set: { refreshTokenCiphertext: ciphertext, updatedAt, expiresAt } }).run() }
   async createPublishUpload(upload: PublishUploadRecord) { await drizzle(this.db as unknown as D1Database).insert(publishUploadsTable).values({ id: upload.id, projectSlug: upload.projectSlug, accountId: upload.accountId, filename: upload.filename, size: upload.size, sha256: upload.sha256, contentType: upload.contentType, storageKey: upload.storageKey, multipartId: upload.multipartId, status: upload.status, createdAt: upload.createdAt, expiresAt: upload.expiresAt }).run() }
