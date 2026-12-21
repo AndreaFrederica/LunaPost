@@ -157,6 +157,8 @@ a,button { color:inherit; text-decoration:none; overflow-wrap:anywhere; }
 a:hover,button:hover { color:var(--q-primary); }
 .panes { display:grid; grid-template-columns:minmax(200px,25%) minmax(0,1fr); }
 aside { padding:16px; background:var(--app-surface-muted); border-right:1px solid var(--app-border); overflow:auto; }
+aside .q-tree { color:var(--app-muted); }
+aside :deep(.q-tree__node-header-content:not(.text-primary)) { color:var(--app-text); }
 aside .heading { margin:4px 0 14px; }
 .heading { font-weight:600; font-size:13px; }
 .line { display:grid; grid-template-columns:minmax(0,1fr) 88px 144px 26px; padding:12px 18px; gap:10px; align-items:center; border-bottom:1px solid var(--app-border); font-size:13px; }
