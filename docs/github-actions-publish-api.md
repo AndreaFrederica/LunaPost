@@ -1,4 +1,6 @@
-# GitHub Actions 自动发布 API
+# GitHub Actions 自动发布 API（历史设计稿）
+
+> 实际请求格式请使用 [Mod 发布手册](publish-mod.md)和[公开 Maven 发布手册](publish-public-maven.md)。下文的幂等键、自动解析 GitHub 资产等设计尚未实现。
 
 本文定义 GitHub Actions 将 Mod、Modpack、资源包或插件发布到 LunaPost 的接口。目标是让仓库只需要保存一个项目级发布令牌，Action 在构建完成后可以安全、可重复地上传产物并创建版本。
 

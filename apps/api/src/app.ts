@@ -10,7 +10,8 @@ import { accountView, createJwt, D1AccountStore, hashApiKey, hashPassword, hashS
 import { registerModrinthCompat } from './modrinth-compat.js'
 import { registerDownloads } from './downloads.js'
 import { R2Storage, StoragePool, TencentCosStorage, type StorageAdapter, type StorageProviderConfig, type StorageSyncResult } from './storage.js'
-import { developerBrowserIndex, registerMaven, registerProjectMaven } from './maven.js'
+import { registerMavenPublish, bindingKey, validGA } from './maven-publish.js'
+import { developerKey, developerBrowserIndex, registerMaven, registerProjectMaven } from './maven.js'
 import { registerYgg } from './ygg.js'
 import { registerMojang } from './mojang.js'
 import { buildDocumentation, documentationMarkdown } from './docs/documentation.js'
@@ -244,8 +245,8 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     const account = await getCurrentAccount(c)
     return canPublishAccount(account) ? account : null
   }
-  const canManageProject = async (c: any, project: Project) => {
-    const account = await getCurrentAccount(c)
+  const canManageProject = async (c: any, project: Project, signer?: AccountRecord) => {
+    const account = signer ?? await getCurrentAccount(c)
     if (!account) return null
     if (['root', 'admin'].includes(account.role)) return account
     if (account.role !== 'developer') return null
@@ -1449,10 +1450,11 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     const body = await c.req.json().catch(() => null) as { name?: string; scopes?: unknown } | null
     const name = body?.name?.trim()
     if (!name || name.length > 80) return c.json({ error: { code: 'INVALID_INPUT', message: '令牌名称不能为空且不能超过 80 个字符' } }, 400)
-    const allowed = new Set(['project:read', 'release:write', 'release:publish'])
+    const allowed = new Set(['project:read', 'release:write', 'release:publish', 'maven:publish'])
     const scopes = Array.isArray(body?.scopes) ? body.scopes.filter((scope): scope is string => typeof scope === 'string' && allowed.has(scope)) : ['release:write']
     const bytes = crypto.getRandomValues(new Uint8Array(32)); let binary = ''; for (const byte of bytes) binary += String.fromCharCode(byte)
     const token = `lpt_${btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '')}`
+    if (scopes.includes('maven:publish') && c.get('apiKeyId')) return c.json({ error: { code: 'LOGIN_REQUIRED', message: 'Use an administrator or project manager login to grant Maven publishing' } }, 403)
     const record = { id: crypto.randomUUID(), projectSlug: project.slug, accountId: auth.account!.id, tokenHash: await hashApiKey(token), name, scopes: scopes.length ? scopes : ['release:write'], createdAt: new Date().toISOString(), revokedAt: null }
     await getAuthStore(c).createProjectPublishToken(record)
     const { tokenHash: _hash, accountId: _account, ...summary } = record
@@ -1578,6 +1580,37 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     if (!canPublishAccount(account) || c.get('apiKeyId')) return c.body(null, 403)
     return c.json(developerBrowserIndex(await getCatalogFor(c)))
   })
+  // Only an interactive site administrator can allocate an exact public coordinate.
+  // Bind both ID and slug so a recreated project cannot inherit a grant by name alone.
+  app.put('/api/v1/admin/maven/bindings', async c => {
+    const admin = await requireAdmin(c)
+    if (!admin || c.get('apiKeyId')) return c.body(null, 403)
+    const input = await c.req.json().catch(() => null)
+    const { group, artifact, projectSlug } = input ?? {}
+    if (typeof group !== 'string' || typeof artifact !== 'string' || !validGA(group, artifact) ||
+        !(projectSlug === null || typeof projectSlug === 'string')) return c.body(null, 400)
+    const project = projectSlug === null ? null : (await getCatalogFor(c)).projects.find(p => p.slug === projectSlug)
+    if (project === undefined) return c.body(null, 404)
+    const store = getAuthStore(c)
+    const key = bindingKey(group, artifact)
+    const owner = project ? JSON.stringify([project.id, project.slug]) : ''
+    const current = await store.getAppSetting(key)
+    if (current && owner && current !== owner) return c.text('Unbind the existing project first', 409)
+    await store.setAppSetting(key, owner)
+    return c.json({ group, artifact, projectSlug })
+  })
+  registerMavenPublish(app, async (c, token, group, artifact) => {
+    const store = getAuthStore(c)
+    const key = await store.findProjectPublishToken(await hashApiKey(token))
+    if (!key || key.revokedAt) return 401
+    if (!key.scopes.includes('maven:publish')) return 403
+    const owner = await store.getAppSetting(bindingKey(group, artifact))
+    if (!owner) return 403
+    const project = (await getCatalogFor(c)).projects.find(p => p.slug === key.projectSlug)
+    if (!project || owner !== JSON.stringify([project.id, project.slug])) return 403
+    const signer = await store.getAccount(key.accountId)
+    return signer && await canManageProject(c, project, signer) ? 200 : 403
+  }, developerKey)
   registerMaven(app)
   registerProjectMaven(app, getCatalogFor, async (c, token) => {
     const store = getAuthStore(c)

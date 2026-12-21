@@ -8,7 +8,7 @@
 
 - **项目发布**：项目元数据（分类、关键词、客户端/服务端环境、社区链接、画廊、许可证）、多版本、多文件、多下载源
 - **稳定下载**：`/api/v1/files/:fileId/download` 不随镜像切换而变化，按区域与 `cdnRules[]` 自动选源
-- **自动发布**：GitHub Actions 发布 API 的认证、上传、幂等和版本提交契约见 [`docs/github-actions-publish-api.md`](docs/github-actions-publish-api.md)
+- **自动发布**：[用 LunaPost API 发布 Mod](docs/publish-mod.md) · [用项目令牌发布公开 Maven](docs/publish-public-maven.md)
 - **依赖解析**：站内依赖与 Modrinth / CurseForge 外部依赖，SemVer / exact 约束，安装清单解析
 - **启动器兼容**：Modrinth API v2 只读兼容层（`/v2` 与 `/api/modrinth/v2`）
 - **账户与组织**：注册/登录、JWT 会话、API Key、公开资料、组织与项目协作角色、邀请与站内通知、收藏夹
@@ -330,7 +330,7 @@ API 侧测试位于 `apps/api/tests/`。Markdown 渲染行为与安全边界见 
 
 ## LunaPost Maven
 
-Cloudflare Worker 从 STORAGE 的 `maven/releases/` 前缀提供只读 Maven 仓库。浏览器打开 `/maven`，Gradle 使用固定版本和以下地址。静态构建不含 R2 接口。
+Cloudflare Worker 从 STORAGE 的 `maven/releases/` 前缀提供匿名可读的 Maven 仓库。支持用项目令牌通过 Gradle 发布，见[发布手册](docs/publish-public-maven.md)与[依赖配置](docs/maven.md)。浏览器打开 `/maven`，Gradle 使用固定版本和以下地址。静态构建不含 R2 接口。
 
 ```gradle
 repositories {

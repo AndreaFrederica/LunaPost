@@ -1,4 +1,5 @@
 import { mavenArtifactId, projectArtifacts, type Catalog } from '@andrea/contracts'
+import { metadataChecksum } from './maven-publish.js'
 import { sourcesFor } from './downloads.js'
 import type { Context, Hono } from 'hono'
 import type { AppEnv } from './app.js'
@@ -46,6 +47,8 @@ export function registerMaven(app: Hono<AppEnv>) {
     }
     const parts = path.split('/')
     if (parts.length < 3 || !parts.every(p => segment.test(p)) || !file.test(path)) return c.notFound()
+    const sum = await metadataChecksum(bucket, path)
+    if (sum) return c.text(sum, 200, { 'Cache-Control': 'no-cache' })
     const key = prefix + path
     const item = c.req.method === 'HEAD' ? await bucket.head(key) : await bucket.get(key)
     if (!item) return c.notFound()
@@ -53,7 +56,7 @@ export function registerMaven(app: Hono<AppEnv>) {
       'Content-Type': /\.(pom|xml)$/.test(path) ? 'application/xml' : 'application/octet-stream',
       'Content-Length': String(item.size), ETag: item.httpEtag,
       'Last-Modified': item.uploaded.toUTCString(),
-      'Cache-Control': path.includes('/maven-metadata.xml') ? 'public, max-age=60' : 'public, max-age=86400',
+      'Cache-Control': path.includes('/maven-metadata.xml') ? 'no-cache' : 'public, max-age=86400',
       'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; sandbox",
     })
     if (c.req.header('If-None-Match') === item.httpEtag) {
@@ -67,7 +70,7 @@ export function registerMaven(app: Hono<AppEnv>) {
 const projectRoot = '/api/maven/lunapost/'
 const groupPath = 'cc/sirrus/lunapost/'
 
-function developerKey(header = '') {
+export function developerKey(header = '') {
   const [scheme, value] = header.split(' ')
   if (scheme.toLowerCase() === 'bearer') return value
   if (scheme.toLowerCase() === 'basic') {

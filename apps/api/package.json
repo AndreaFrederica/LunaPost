@@ -14,9 +14,11 @@
   "dependencies": {
     "@andrea/contracts": "workspace:*",
     "@hono/node-server": "^1.14.1",
+    "@noble/hashes": "1.8.0",
     "dotenv": "^16.5.0",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.7.7"
+    "hono": "^4.7.7",
+    "saxes": "6.0.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250415.0",
