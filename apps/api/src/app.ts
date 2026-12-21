@@ -16,6 +16,15 @@ import { registerYgg } from './ygg.js'
 import { registerMojang } from './mojang.js'
 import { buildDocumentation, documentationMarkdown } from './docs/documentation.js'
 
+function boundProjects(scopes: string[]) {
+  return scopes.filter(s => s.startsWith('bound-project:')).map(s => s.slice('bound-project:'.length))
+}
+
+function projectAllowed(c: any, slug: string) {
+  const allowed: string[] | undefined = c.get('publishProjectSlugs')
+  return allowed === undefined || allowed.includes(slug)
+}
+
 export type AppEnv = {
   Variables: { apiKeyId?: string }
   Bindings: {
@@ -205,8 +214,8 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
       const apiKey = await store.findApiKey(await hashApiKey(accessToken))
       if (apiKey) {
         account = await store.getAccount(apiKey.accountId)
-        const bound = apiKey.scopes.find(s => s.startsWith('bound-project:'))
-        if (bound) c.set('publishProjectSlug', bound.slice('bound-project:'.length))
+        const bound = boundProjects(apiKey.scopes)
+        if (bound.length) c.set('publishProjectSlugs', bound)
         c.set('apiKeyScopes', apiKey.scopes)
         c.set('apiKeyId', apiKey.id)
       } else {
@@ -215,7 +224,7 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
           account = await store.getAccount(publishToken.accountId)
           c.set('apiKeyScopes', publishToken.scopes)
           c.set('apiKeyId', publishToken.id)
-          c.set('publishProjectSlug', publishToken.projectSlug)
+          c.set('publishProjectSlugs', [publishToken.projectSlug])
         }
       }
     }
@@ -434,9 +443,9 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     const account = await getCurrentAccount(c)
     const format = c.req.query('format') ?? 'json'
     if (!['json', 'markdown'].includes(format)) return c.json({ error: { code: 'INVALID_FORMAT', message: 'Expected json or markdown' } }, 400)
-    const boundProject = (c as any).get('publishProjectSlug') as string | undefined
+    const boundProject = (c as any).get('publishProjectSlugs')?.[0] as string | undefined
     const requestedProject = c.req.query('project') || boundProject || null
-    if (boundProject && requestedProject !== boundProject) return c.json({ error: { code: 'FORBIDDEN', message: 'Project context is outside token scope' } }, 403)
+    if (requestedProject && !projectAllowed(c, requestedProject)) return c.json({ error: { code: 'FORBIDDEN', message: 'Project context is outside token scope' } }, 403)
     let canEdit = Boolean(account && ['admin', 'root'].includes(account.role))
     let canManage = canEdit
     if (requestedProject || account?.role === 'developer') {
@@ -662,13 +671,23 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     if (!Array.isArray(scopes) || !scopes.length || scopes.length > 20 ||
         scopes.some(s => typeof s !== 'string' || s.startsWith('bound-project:'))) return null
     const publishing = scopes.includes('maven:publish') || scopes.includes('release:write')
-    if (publishing && (body.projectSlug || scopes.includes('maven:publish'))) {
-      if (!body.projectSlug || scopes.some(s => !['read', 'maven:publish', 'release:write'].includes(s))) return null
-      const project = (await getCatalogFor(c)).projects.find(p => p.slug === body.projectSlug)
-      if (!project || !await canAdminProject(c, project)) return null
-      return [...new Set<string>(scopes), 'bound-project:' + project.slug]
+    if (body.projectSlugs !== undefined && body.projectSlug !== undefined) return null
+    const requested = body.projectSlugs !== undefined ? body.projectSlugs :
+      body.projectSlug !== undefined ? [body.projectSlug] : undefined
+    if (publishing && requested !== undefined) {
+      if (!Array.isArray(requested) || !requested.length ||
+          requested.some(s => typeof s !== 'string' || !s.trim()) ||
+          scopes.some(s => !['read', 'maven:publish', 'release:write'].includes(s))) return null
+      const catalog = await getCatalogFor(c)
+      const result = new Set<string>(scopes)
+      for (const slug of new Set<string>(requested)) {
+        const project = catalog.projects.find(p => p.slug === slug)
+        if (!project || !await canAdminProject(c, project)) return null
+        result.add('bound-project:' + project.slug)
+      }
+      return [...result]
     }
-    if (publishing && previous.some(s => s.startsWith('bound-project:'))) return null
+    if (scopes.includes('maven:publish') || (publishing && boundProjects(previous).length)) return null
     return [...new Set<string>(scopes)]
   }
   app.patch('/api/v1/account/api-keys/:id', async c => {
@@ -680,7 +699,7 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     const input = await c.req.json().catch(() => null)
     const scopes = await accountInput(c, input, key.scopes)
     if (!Array.isArray(input?.scopes) || !scopes || scopes.some(s => !['read','maven:publish','release:write'].includes(s) && !s.startsWith('bound-project:') && !key.scopes.includes(s)) ||
-        (scopes.includes('release:write') && !input.projectSlug && !key.scopes.includes('release:write'))) return c.body(null, 400)
+        (scopes.includes('release:write') && !boundProjects(scopes).length && !key.scopes.includes('release:write'))) return c.body(null, 400)
     if (!await store.updateCredential(false, account.id, key.id, input.name.trim(), scopes)) return c.body(null, 404)
     return c.json({ ok: true })
   })
@@ -1371,7 +1390,7 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     if (!project) return c.json({ error: { code: 'NOT_FOUND', message: 'Project not found' } }, 404)
     const auth = await requireScope(c, 'release:write')
     if (auth.error) return auth.error
-    if ((c as any).get('publishProjectSlug') && (c as any).get('publishProjectSlug') !== project.slug) return c.json({ error: { code: 'PROJECT_SCOPE_REQUIRED', message: '发布令牌未绑定此项目' } }, 403)
+    if (!projectAllowed(c, project.slug)) return c.json({ error: { code: 'PROJECT_SCOPE_REQUIRED', message: '发布令牌未绑定此项目' } }, 403)
     if (!await canManageProject(c, project)) return c.json({ error: { code: 'FORBIDDEN', message: apiT(c.req.header('accept-language'), 'apiErrors.fileUploadForbidden') } }, 403)
     const storage = await getStorage(c)
     if (!storage) return c.json({ error: { code: 'STORAGE_UNAVAILABLE', message: apiT(c.req.header('accept-language'), 'apiErrors.storageNotConfigured') } }, 503)
@@ -1391,7 +1410,7 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     const auth = await requireScope(c, 'release:write')
     if (auth.error) return auth.error
     const projectSlug = c.req.query('project')
-    if (!projectSlug || ((c as any).get('publishProjectSlug') && (c as any).get('publishProjectSlug') !== projectSlug)) return c.json({ error: { code: 'PROJECT_SCOPE_REQUIRED', message: '请提供匹配发布令牌的 project 参数' } }, 403)
+    if (!projectSlug || (!projectAllowed(c, projectSlug))) return c.json({ error: { code: 'PROJECT_SCOPE_REQUIRED', message: '请提供匹配发布令牌的 project 参数' } }, 403)
     const body = await c.req.json().catch(() => null) as { filename?: string; size?: number; sha256?: string; contentType?: string } | null
     if (!body?.filename || !Number.isSafeInteger(body.size) || Number(body.size) < 0 || Number(body.size) > 512 * 1024 * 1024) return c.json({ error: { code: 'INVALID_UPLOAD', message: '文件名和大小不正确' } }, 400)
     const storage = await getStorage(c); if (!storage) return c.json({ error: { code: 'STORAGE_UNAVAILABLE', message: '文件存储未配置' } }, 503)
@@ -1405,6 +1424,7 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
   app.put('/api/v1/publish/uploads/:id', async (c) => {
     const auth = await requireScope(c, 'release:write'); if (auth.error) return auth.error
     const row = await getAuthStore(c).getPublishUpload(c.req.param('id'), auth.account!.id)
+    if (row && !projectAllowed(c, row.projectSlug)) return c.body(null, 403)
     if (!row || row.status !== 'created' || Date.parse(row.expiresAt) < Date.now()) return c.json({ error: { code: 'UPLOAD_EXPIRED', message: '上传会话不存在或已过期' } }, 404)
     const storage = await getStorage(c); if (!storage) return c.json({ error: { code: 'STORAGE_UNAVAILABLE', message: '文件存储未配置' } }, 503)
     const data = await c.req.arrayBuffer(); if (data.byteLength !== Number(row.size)) return c.json({ error: { code: 'SIZE_MISMATCH', message: '文件大小不匹配' } }, 422)
@@ -1417,6 +1437,7 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
   app.put('/api/v1/publish/uploads/:id/parts/:part', async (c) => {
     const auth = await requireScope(c, 'release:write'); if (auth.error) return auth.error
     const row = await getAuthStore(c).getPublishUpload(c.req.param('id'), auth.account!.id)
+    if (row && !projectAllowed(c, row.projectSlug)) return c.body(null, 403)
     const storage = await getStorage(c); const part = Number(c.req.param('part'))
     if (!row || row.status !== 'created' || !row.multipartId || !storage?.uploadPart || !Number.isInteger(part) || part < 1 || part > 10000) return c.json({ error: { code: 'INVALID_PART', message: '分片上传会话或分片编号无效' } }, 400)
     const etag = await storage.uploadPart(row.storageKey!, row.multipartId, part, await c.req.arrayBuffer())
@@ -1426,6 +1447,7 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
   app.post('/api/v1/publish/uploads/:id/complete', async (c) => {
     const auth = await requireScope(c, 'release:write'); if (auth.error) return auth.error
     const row = await getAuthStore(c).getPublishUpload(c.req.param('id'), auth.account!.id)
+    if (row && !projectAllowed(c, row.projectSlug)) return c.body(null, 403)
     const storage = await getStorage(c); const body = await c.req.json().catch(() => null) as { parts?: Array<{ partNumber?: number; etag?: string }> } | null
     if (!row || row.status !== 'created' || !row.multipartId || !storage?.completeMultipart || !body?.parts?.length) return c.json({ error: { code: 'INVALID_MULTIPART', message: '分片上传会话或分片列表无效' } }, 400)
     await storage.completeMultipart(row.storageKey!, row.multipartId, body.parts.map((part) => ({ partNumber: Number(part.partNumber), etag: String(part.etag) })))
@@ -1439,7 +1461,7 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     const catalog = await getCatalogFor(c)
     const current = catalog.projects.find((item) => item.slug === c.req.param('slug'))
     if (!current) return c.json({ error: { code: 'NOT_FOUND', message: 'Project not found' } }, 404)
-    if ((c as any).get('publishProjectSlug') && (c as any).get('publishProjectSlug') !== current.slug) return c.json({ error: { code: 'PROJECT_SCOPE_REQUIRED', message: '发布令牌未绑定此项目' } }, 403)
+    if (!projectAllowed(c, current.slug)) return c.json({ error: { code: 'PROJECT_SCOPE_REQUIRED', message: '发布令牌未绑定此项目' } }, 403)
     if (!await canManageProject(c, current)) return c.json({ error: { code: 'FORBIDDEN', message: '没有项目发布权限' } }, 403)
     if (!await getAuthStore(c).getStoredProject(current.slug)) return c.json({ error: { code: 'STATIC_PROJECT', message: '静态项目必须通过 GitHub Catalog 发布' } }, 409)
     const body = await c.req.json().catch(() => null) as { version?: any; replace?: boolean } | null
@@ -1655,9 +1677,9 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     if (!key.scopes.includes('maven:publish')) return 403
     const owner = await store.getAppSetting(bindingKey(group, artifact))
     if (!owner) return 403
-    const slug = 'projectSlug' in key ? key.projectSlug : key.scopes.find(s => s.startsWith('bound-project:'))?.slice('bound-project:'.length)
-    const project = (await getCatalogFor(c)).projects.find(p => p.slug === slug)
-    if (!project || owner !== JSON.stringify([project.id, project.slug])) return 403
+    const allowed = 'projectSlug' in key ? [key.projectSlug] : boundProjects(key.scopes)
+    const project = (await getCatalogFor(c)).projects.find(p => owner === JSON.stringify([p.id, p.slug]))
+    if (!project || !allowed.includes(project.slug)) return 403
     const signer = await store.getAccount(key.accountId)
     return signer && await canManageProject(c, project, signer) ? 200 : 403
   }, developerKey)

@@ -31,6 +31,8 @@ test('public Maven grants are exact, revocable, project-scoped and immutable', a
   } as unknown as R2Bucket }
   const project = projectSchema.parse(projectExample)
   await store.saveStoredProject(project)
+  const second = { ...project, slug: 'second-mod', id: 'second-mod' }
+  await store.saveStoredProject(second)
   const auth = async (role: 'admin' | 'developer') => {
     const account = { id: role, role, email: role + '@example.org', passwordHash: '', createdAt: new Date().toISOString(), verifiedAt: null }
     await store.createAccount(account)
@@ -73,7 +75,21 @@ test('public Maven grants are exact, revocable, project-scoped and immutable', a
   assert.equal((await bind(admin, project.slug)).status, 200)
   assert.equal((await put(jar, 'abc', 'Bearer ' + (await issue('release:write')).token)).status, 403)
   assert.equal((await put('other/1/other-1.jar', 'abc')).status, 403)
+  const multi = { name: 'CI', scopes: ['maven:publish', 'release:write'], projectSlugs: [project.slug, second.slug] }
+  assert.equal((await patch(editPath, developer, multi)).status, 400)
+  await store.setProjectMember(second.id, 'developer', 'owner')
+  assert.equal((await patch(editPath, developer, multi)).status, 200)
+  assert.equal((await patch(editPath, developer, { ...multi, projectSlugs: [] })).status, 400)
+  assert.equal((await app.request('/api/v1/admin/maven/bindings', {
+    method: 'PUT', headers: { Authorization: admin },
+    body: JSON.stringify({ group: 'test.luna', artifact: 'second', projectSlug: second.slug }),
+  }, env)).status, 200)
+  const secondJar = 'second/1/second-1.jar'
+  assert.equal((await put(secondJar, 'abc')).status, 403)
+  assert.equal((await put(secondJar, 'abc', bearer)).status, 201)
   assert.equal((await put(jar, 'abc', bearer)).status, 201)
+  assert.equal((await patch(editPath, developer, change)).status, 200)
+  assert.equal((await put(secondJar, 'abc', bearer)).status, 403)
   assert.equal((await patch(editPath, developer, { name: 'GitHub', scopes: ['read'] })).status, 200)
   assert.equal((await put(jar, 'abc', bearer)).status, 403)
   assert.equal((await patch(projectPath, developer, { name: 'CI', scopes: ['release:write'] })).status, 200)

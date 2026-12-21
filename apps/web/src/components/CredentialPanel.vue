@@ -54,8 +54,8 @@
               <div><b>{{ option.label }}</b><small>{{ option.id }}</small></div>
             </label>
             <small v-if="extras.length">{{ tr('保留原有权限','Other permissions retained') }} · {{ extras.join(', ') }}</small>
-            <q-select v-if="needsProject" v-model="project" :options="projects" emit-value map-options outlined :label="tr('授权项目','Project')" />
-            <small v-if="needsProject && project"><router-link :to="'/admin/projects/' + project + '/edit?tab=tokens'">{{ tr('管理项目令牌和 Maven 坐标','Manage project tokens and Maven coordinates') }}</router-link></small>
+            <q-select v-if="needsProject" v-model="selectedProjects" multiple use-chips :options="projects" emit-value map-options outlined :label="tr('授权项目（可多选）','Authorized projects')" />
+            <small v-for="project in needsProject ? selectedProjects : []" :key="project"><router-link :to="'/admin/projects/' + project + '/edit?tab=tokens'">{{ project }} · {{ tr('管理项目令牌和 Maven 坐标','Manage project tokens and Maven coordinates') }}</router-link></small>
             <small v-if="scopes.includes('maven:publish')">{{ tr('发布的文件可匿名下载。须先由站点管理员绑定坐标。','Published files are public. A site admin must bind the coordinates first.') }}</small>
             <small v-if="id">{{ tr('保存后立即生效。密钥值保持不变，所有持有者都会获得所选权限。','Changes apply immediately to all holders. The secret stays the same.') }}</small>
           </template>
@@ -88,7 +88,8 @@ const inactive = computed(() => keys.value.filter(k => k.revokedAt).length)
 const visible = computed(() => keys.value.filter(k => history.value || !k.revokedAt))
 const show = ref(false), busy = ref(false), copied = ref(false)
 const name = ref(''), secret = ref(''), error = ref(''), id = ref(''), mode = ref('create')
-const group = ref(''), artifact = ref(''), project = ref('')
+const group = ref(''), artifact = ref('')
+const selectedProjects = ref<string[]>([])
 const projects = ref<{label:string; value:string}[]>([])
 const scopes = ref<string[]>([]), extras = ref<string[]>([])
 const choices = computed(() => [
@@ -102,7 +103,7 @@ const choices = computed(() => [
 const needsProject = computed(() => !props.slug && scopes.value.some(s => s === 'release:write' || s === 'maven:publish'))
 const danger = computed(() => ['revoke','unbind'].includes(mode.value))
 const valid = computed(() => danger.value || (mode.value === 'bind' ? group.value && artifact.value :
-  name.value.trim() && (scopes.value.length || extras.value.length) && (!needsProject.value || project.value)))
+  name.value.trim() && (scopes.value.length || extras.value.length) && (!needsProject.value || selectedProjects.value.length)))
 const action = computed(() => ({
   create: tr('创建','Create'), edit: tr('保存修改','Save changes'), revoke: tr('确认撤销','Revoke'),
   bind: tr('绑定坐标','Bind coordinate'), unbind: tr('确认解绑','Unbind'),
@@ -127,7 +128,7 @@ function open(key?: ApiKeySummary, revoke = false) {
   error.value = secret.value = ''
   copied.value = false
   const previous = key?.scopes ?? [props.slug ? 'release:write' : 'read']
-  project.value = previous.find(s => s.startsWith('bound-project:'))?.slice(14) ?? ''
+  selectedProjects.value = previous.filter(s => s.startsWith('bound-project:')).map(s => s.slice('bound-project:'.length))
   scopes.value = previous.filter(s => choices.value.some(o => o.id === s))
   extras.value = previous.filter(s => !scopes.value.includes(s) && !s.startsWith('bound-project:'))
   show.value = true
@@ -160,7 +161,7 @@ async function save() {
     const method = bind ? 'PUT' : mode.value === 'revoke' ? 'DELETE' : id.value ? 'PATCH' : 'POST'
     const path = bind ? '/api/v1/admin/maven/bindings' : endpoint.value + (id.value ? '/' + encodeURIComponent(id.value) : '')
     const payload = bind ? { group: group.value, artifact: artifact.value, projectSlug: mode.value === 'bind' ? props.slug : null, expectedSlug: props.slug }
-      : { name: name.value.trim(), scopes: [...scopes.value, ...extras.value], projectSlug: needsProject.value ? project.value : undefined }
+      : { name: name.value.trim(), scopes: [...scopes.value, ...extras.value], projectSlugs: needsProject.value ? selectedProjects.value : undefined }
     const result = await credentialRequest<{ token?: string }>(path, { method, body: method === 'DELETE' ? undefined : JSON.stringify(payload) })
     secret.value = result.token ?? ''
     if (!secret.value) show.value = false
