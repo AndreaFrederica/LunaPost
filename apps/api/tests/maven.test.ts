@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { MemoryAccountStore, hashApiKey } from '../src/auth.js'
 import { createApp } from '../src/app.js'
 
 test('only public Maven release files and coordinates are accessible', async () => {
@@ -31,4 +32,42 @@ test('only public Maven release files and coordinates are accessible', async () 
   assert.equal((await request('cc/sirrus/')).headers.get('location'), '/maven?dir=cc%2Fsirrus')
   const objects = [jar, path + '.pom', jar + '.sha256'].map(path => ({ path, size: 3, uploaded: meta.uploaded.toISOString() }))
   assert.deepEqual(await index.json(), { objects, entries: [{ group: 'cc.sirrus', artifact: 'demo', version: '1', path: path + '.pom', jar }], cursor: null })
+})
+
+
+test('developer Maven resolves only listed approved artifacts with a live read key', async () => {
+  const store = new MemoryAccountStore()
+  const app = createApp({ authStore: store })
+  const createdAt = new Date().toISOString()
+  for (const role of ['developer', 'user'] as const) {
+    await store.createAccount({ id: role, email: role + '@example.org', role, passwordHash: '', verifiedAt: null, createdAt })
+    await store.createApiKey({ id: role, name: role, accountId: role, scopes: ['read'], keyHash: await hashApiKey(role), createdAt, revokedAt: null })
+  }
+  const url = 'https://cdn.example.org/test.jar'
+  const file = { id: 'main', name: 'test.jar', primary: true, sources: [{ id: 'src', kind: 'managed', url }] }
+  const targets = { loaders: ['fabric'], gameVersions: ['1.20.1'] }
+  const version = { ...targets, id: 'v', version: '1.2', type: 'release', files: [
+    file, { ...file, id: 'extra', name: 'archive.zip', primary: false }, { ...file, id: 'hidden', reviewStatus: 'pending' },
+  ] }
+  const project = { ...targets, id: 'demo', slug: 'demo', type: 'mod', title: 'Demo', description: '',
+    versions: [version, { ...version, id: 'draft', version: '2', status: 'draft', files: [{ ...file, id: 'draft-file' }] }] }
+  const env = { CATALOG_JSON: JSON.stringify({ schemaVersion: 1, generatedAt: createdAt, catalogRevision: 'test', projects: [project] }) }
+  const request = (path: string, Authorization = 'Bearer developer', method = 'GET') =>
+    app.request('/api/maven/lunapost/' + path, { method, headers: { Authorization } }, env)
+  const base = 'cc/sirrus/lunapost/demo/'
+  const jar = base + '1.2/demo-1.2.jar'
+  assert.equal((await request(jar, '')).status, 401)
+  assert.equal((await request(jar, 'Bearer user')).status, 403)
+  const index = await request('index.json')
+  assert.equal(index.headers.get('cache-control'), 'private, no-store')
+  const entries = await index.json() as { coordinate: string; path: string }[]
+  assert.equal(entries.length, 2)
+  assert.match(entries[1].coordinate, /@zip$/)
+  assert.equal((await request(entries[1].path)).status, 302)
+  assert.match(await (await request(base + 'maven-metadata.xml')).text(), /<latest>1.2<\/latest>/)
+  assert.match(await (await request(base + '1.2/demo-1.2.pom')).text(), /<packaging>jar/)
+  const response = await request(jar, 'Basic ' + btoa('lunapost:developer'), 'HEAD')
+  assert.equal(response.headers.get('location'), url)
+  await store.revokeApiKey('developer', 'developer')
+  assert.equal((await request(jar)).status, 401)
 })

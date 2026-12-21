@@ -6,6 +6,11 @@
       <p>{{ zh ? '在项目中添加仓库，然后按版本复制依赖声明。' : 'Add this repository, then copy a versioned dependency below.' }}</p>
       <div class="snippet"><code>{{ setup }}</code><q-btn flat round :aria-label="label" :icon="copied === setup ? 'done' : 'content_copy'" @click="copy(setup)" /></div>
     </header>
+    <q-expansion-item class="q-mt-md" icon="lock" :label="zh ? '站内发布 · 开发者 Maven' : 'LunaPost releases · Developer Maven'">
+      <p>{{ zh ? '在账号设置创建只读 API Key，存入环境变量 LUNAPOST_TOKEN。仅开发者及管理员可用。项目的版本下载菜单提供对应坐标。' : 'Set LUNAPOST_TOKEN to a read-only account API key. Developers and admins only. Find coordinates in the version download menu.' }}</p>
+      <div class="snippet"><code>{{ developerSetup }}</code><q-btn flat round :aria-label="label" :icon="copied === developerSetup ? 'done' : 'content_copy'" @click="copy(developerSetup)" /></div>
+      <p>{{ zh ? '完整坐标索引（需认证）' : 'Authenticated coordinate index' }} <code>{{ developerRoot }}index.json</code></p>
+    </q-expansion-item>
     <nav class="row q-gutter-sm q-mt-md">
       <q-btn no-caps :outline="projects" :unelevated="!projects" color="primary" icon="folder_open" :label="zh ? '目录浏览' : 'Files'" to="/maven" />
       <q-btn no-caps :outline="!projects" :unelevated="projects" color="primary" icon="view_list" :label="zh ? '项目与版本' : 'Projects'" to="/maven?view=projects" />
@@ -46,6 +51,17 @@ const { locale } = useI18n()
 const zh = computed(() => locale.value === 'zh-CN')
 const label = computed(() => zh.value ? '复制仓库配置' : 'Copy repository')
 const root = new URL('/api/maven/releases/', location.origin).href
+const developerRoot = new URL('/api/maven/lunapost/', location.origin).href
+const developerSetup = `repositories {
+    maven {
+        url = uri("${developerRoot}")
+        credentials {
+            username = "lunapost"
+            password = System.getenv("LUNAPOST_TOKEN")
+        }
+        content { includeGroup("cc.sirrus.lunapost") }
+    }
+}`
 const setup = 'repositories {\n    maven { url = uri("' + root + '") }\n}'
 const dep = (e: Entry) => 'implementation("' + [e.group, e.artifact, e.version].join(':') + '")'
 const entries = ref<Entry[]>([])

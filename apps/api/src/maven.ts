@@ -1,4 +1,6 @@
-import type { Hono } from 'hono'
+import { mavenArtifactId, projectArtifacts, type Catalog } from '@andrea/contracts'
+import { sourcesFor } from './downloads.js'
+import type { Context, Hono } from 'hono'
 import type { AppEnv } from './app.js'
 
 const prefix = 'maven/releases/'
@@ -59,5 +61,77 @@ export function registerMaven(app: Hono<AppEnv>) {
       return new Response(null, { status: 304, headers })
     }
     return new Response('body' in item ? (item as R2ObjectBody).body : null, { headers })
+  })
+}
+
+const projectRoot = '/api/maven/lunapost/'
+const groupPath = 'cc/sirrus/lunapost/'
+
+function developerKey(header = '') {
+  const [scheme, value] = header.split(' ')
+  if (scheme.toLowerCase() === 'bearer') return value
+  if (scheme.toLowerCase() === 'basic') {
+    try {
+      const pair = atob(value)
+      if (pair.startsWith('lunapost:')) return pair.slice(9)
+    } catch { return }
+  }
+}
+
+export function registerProjectMaven(app: Hono<AppEnv>,
+  catalog: (c: Context<AppEnv>) => Promise<Catalog>,
+  authorize: (c: Context<AppEnv>, token: string) => Promise<200 | 401 | 403>) {
+  app.get(projectRoot + '*', async c => {
+    c.header('Cache-Control', 'private, no-store')
+    c.header('Vary', 'Authorization')
+    c.header('X-Content-Type-Options', 'nosniff')
+    const token = developerKey(c.req.header('Authorization'))
+    const status = token ? await authorize(c, token) : 401
+    if (status !== 200) {
+      if (status === 401) c.header('WWW-Authenticate', 'Basic realm="LunaPost Maven"')
+      return c.body(null, status)
+    }
+    let path: string
+    try { path = decodeURIComponent(c.req.path.slice(projectRoot.length)) } catch { return c.notFound() }
+    const { projects } = await catalog(c)
+    if (!path || path === 'index.json') {
+      return c.json(projects.flatMap(project => projectArtifacts(project).map(item => ({
+        coordinate: item.coordinate, filename: item.file.name,
+        path: groupPath + [item.artifact, item.version, item.name].join('/'),
+      }))))
+    }
+    if (!path.startsWith(groupPath)) return c.notFound()
+    const parts = path.slice(groupPath.length).split('/')
+    const [artifact, version, name] = parts
+    const project = projects.find(p => mavenArtifactId(p.slug) === artifact)
+    if (!project) return c.notFound()
+    const items = projectArtifacts(project)
+    if (!items.length) return c.notFound()
+    const group = '<groupId>cc.sirrus.lunapost</groupId><artifactId>' + artifact + '</artifactId>'
+    const xml = (body: string) => c.body(body, 200, { 'Content-Type': 'application/xml' })
+    if (parts.length === 2 && version === 'maven-metadata.xml') {
+      const releases = items.filter(i => !i.classifier).sort((a,b) => (b.release.publishedAt ?? '').localeCompare(a.release.publishedAt ?? ''))
+      const stable = releases.find(i => i.release.type === 'release')
+      const versions = releases.map(i => '<version>' + i.version + '</version>').join('')
+      return xml('<metadata>' + group + '<versioning><latest>' + releases[0].version + '</latest>' +
+        (stable ? '<release>' + stable.version + '</release>' : '') + '<versions>' + versions + '</versions></versioning></metadata>')
+    }
+    if (parts.length !== 3) return c.notFound()
+    const primary = items.find(i => i.version === version && !i.classifier)
+    if (!primary) return c.notFound()
+    if (name === artifact + '-' + version + '.pom') {
+      return xml('<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>' +
+        group + '<version>' + version + '</version><packaging>' + primary.extension + '</packaging></project>')
+    }
+    const item = items.find(i => i.version === version && i.name === name.replace(/\.(sha1|sha512)$/, ''))
+    if (!item) return c.notFound()
+    if (name !== item.name) {
+      const checksum = name.endsWith('.sha1') ? item.file.sha1 : item.file.sha512
+      return checksum ? c.text(checksum) : c.notFound()
+    }
+    const sources = sourcesFor({ project, version: item.release, file: item.file })
+      .filter(s => s.url.startsWith('https://')).sort((a,b) => b.priority - a.priority)
+    if (!sources.length) return c.body(null, 503)
+    return c.redirect(sources[0].url, 302)
   })
 }

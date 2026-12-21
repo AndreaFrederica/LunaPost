@@ -71,7 +71,9 @@ test('API key scopes, project-bound tokens, revocation and current database role
   const f = await fixture()
   await f.store.createApiKey({ id: 'read-key', accountId: 'owner', name: 'read', keyHash: await hashApiKey('read-key-secret'), scopes: ['read'], createdAt: new Date().toISOString(), revokedAt: null })
   const keyDoc = await (await f.app.request('/api/v1/docs', { headers: { Authorization: 'Bearer read-key-secret' } }, f.env)).json() as ApiDocumentation
-  assert.ok(!keyDoc.endpoints.some(item => item.scope))
+  assert.deepEqual(keyDoc.endpoints.filter(item => item.scope).map(item => [item.path, item.scope]), [
+    ['/api/maven/lunapost/*', 'read'],
+  ])
   assert.ok(!keyDoc.guides.some(guide => ['create-project', 'release-modes', 'actions-example'].includes(guide.id)))
   await f.store.createProjectPublishToken({ id: 'publish-key', accountId: 'owner', projectSlug: 'example-mod', name: 'CI', tokenHash: await hashApiKey('publish-key-secret'), scopes: ['release:write'], createdAt: new Date().toISOString(), revokedAt: null })
   const init = { headers: { Authorization: 'Bearer publish-key-secret' } }

@@ -41,7 +41,7 @@ const renderCdnTemplate = (rule: CdnRule, project: Project, version: Version, fi
   }
 }
 
-const sourcesFor = ({ project, version, file }: FileContext): Source[] => {
+export const sourcesFor = ({ project, version, file }: FileContext): Source[] => {
   const configured = (project.cdnRules ?? []).filter((rule) => rule.enabled).flatMap((rule) => {
     const url = renderCdnTemplate(rule, project, version, file)
     return url ? [{ id: rule.id, kind: 'cdn' as const, region: rule.region, url, priority: rule.priority }] : []

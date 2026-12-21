@@ -10,7 +10,7 @@ import { accountView, createJwt, D1AccountStore, hashApiKey, hashPassword, hashS
 import { registerModrinthCompat } from './modrinth-compat.js'
 import { registerDownloads } from './downloads.js'
 import { R2Storage, StoragePool, TencentCosStorage, type StorageAdapter, type StorageProviderConfig, type StorageSyncResult } from './storage.js'
-import { registerMaven } from './maven.js'
+import { registerMaven, registerProjectMaven } from './maven.js'
 import { registerYgg } from './ygg.js'
 import { registerMojang } from './mojang.js'
 import { buildDocumentation, documentationMarkdown } from './docs/documentation.js'
@@ -1570,6 +1570,13 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     await getAuthStore(c).recordDownload({ ...event, id: crypto.randomUUID(), accountId: account?.id ?? null, createdAt: new Date().toISOString() })
   })
   registerMaven(app)
+  registerProjectMaven(app, getCatalogFor, async (c, token) => {
+    const store = getAuthStore(c)
+    const key = await store.findApiKey(await hashApiKey(token))
+    if (!key || key.revokedAt) return 401
+    if (!key.scopes.some(scope => scope === 'read' || scope === '*')) return 403
+    return canPublishAccount(await store.getAccount(key.accountId)) ? 200 : 403
+  })
   registerYgg(app, (c) => getAuthStore(c), (c) => getJwtSecret(c), (c) => getSiteSettings(c))
   registerMojang(app, (c) => getAuthStore(c), (c) => getCurrentAccount(c), (c) => getSiteSettings(c))
   registerModrinthCompat(app, (c) => getVisibleCatalogFor(c), '/v2')
