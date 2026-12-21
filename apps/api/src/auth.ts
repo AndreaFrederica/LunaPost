@@ -1,6 +1,6 @@
 import type { AccountMetadata, Organization, Project } from '@andrea/contracts'
 import { drizzle } from 'drizzle-orm/d1'
-import { and, asc, count, desc, eq, gt, inArray, isNull, lte, or } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import { accounts as accountsTable, apiKeys as apiKeysTable, sessions as sessionsTable, projectDocuments as projectDocumentsTable, projects as projectsTable, projectFavorites as projectFavoritesTable, downloadEvents as downloadEventsTable, organizations as organizationsTable, organizationMembers as organizationMembersTable, projectMembers as projectMembersTable, notifications as notificationsTable, projectInvitations as projectInvitationsTable, appMeta as appMetaTable, yggSessions as yggSessionsTable, yggRevokedTokens as yggRevokedTokensTable, mojangOauthTokens as mojangOauthTokensTable, projectPublishTokens as projectPublishTokensTable, publishUploads as publishUploadsTable } from './db/schema.js'
 
 export type AccountRole = 'user' | 'developer' | 'admin' | 'root'
@@ -67,6 +67,7 @@ export interface AccountStore {
   setAccountVerified(id: string, verifiedAt: string | null): Promise<boolean>
   updateAccountMetadata(id: string, metadata: AccountMetadata): Promise<boolean>
   deleteAccount(id: string): Promise<boolean>
+  grantCreatedProject(id: string, slug: string): Promise<boolean>
   updateCredential(project: boolean, owner: string, id: string, name: string, scopes: string[]): Promise<boolean>
   mavenBindings(owner: string): Promise<string[]>
   listApiKeys(accountId: string): Promise<ApiKeySummary[]>
@@ -264,6 +265,12 @@ export class MemoryAccountStore implements AccountStore {
     return existed
   }
 
+  async grantCreatedProject(id: string, slug: string) {
+    const key = this.apiKeys.get(id)
+    if (!key || key.revokedAt || !key.scopes.includes('project:auto-grant')) return false
+    key.scopes = [...new Set([...key.scopes, 'bound-project:' + slug])]
+    return true
+  }
   async updateCredential(project: boolean, owner: string, id: string, name: string, scopes: string[]) {
     const item = project ? this.publishTokens.get(id) : this.apiKeys.get(id)
     if (!item || item.revokedAt || ('projectSlug' in item ? item.projectSlug : item.accountId) !== owner) return false
@@ -456,6 +463,18 @@ export class D1AccountStore implements AccountStore {
     return Number(result.meta?.changes ?? 0) > 0
   }
 
+  async grantCreatedProject(id: string, slug: string) {
+    const orm = drizzle(this.db as unknown as D1Database)
+    const marker = 'bound-project:' + slug
+    const scopes = apiKeysTable.scopes
+    const updated = await orm.update(apiKeysTable).set({
+      scopes: sql`case when exists(select 1 from json_each(${scopes}) where value = ${marker})
+        then ${scopes} else json_insert(${scopes}, '$[#]', ${marker}) end`,
+    }).where(and(eq(apiKeysTable.id, id), isNull(apiKeysTable.revokedAt),
+      sql`exists(select 1 from json_each(${scopes}) where value = 'project:auto-grant')`
+    )).returning({ id: apiKeysTable.id }).get()
+    return !!updated
+  }
   async updateCredential(project: boolean, owner: string, id: string, name: string, scopes: string[]) {
     const orm = drizzle(this.db as unknown as D1Database)
     const fields = { name, scopes: JSON.stringify(scopes) }

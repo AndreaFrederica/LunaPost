@@ -49,11 +49,12 @@
           <template v-else>
             <q-input v-model="name" autofocus outlined maxlength="80" counter :label="tr('名称','Name')" placeholder="GitHub Actions · Release" />
             <strong>{{ tr('访问权限','Permissions') }}</strong>
-            <label v-for="option in choices" :key="option.id" class="choice" :class="{ active: scopes.includes(option.id) }">
+            <label v-for="option in choices" :key="option.id" v-show="option.id !== 'project:auto-grant' || scopes.includes('project:create')" class="choice" :class="{ active: scopes.includes(option.id) }">
               <input v-model="scopes" type="checkbox" :value="option.id" />
               <div><b>{{ option.label }}</b><small>{{ option.id }}</small></div>
             </label>
             <small v-if="extras.length">{{ tr('保留原有权限','Other permissions retained') }} · {{ extras.join(', ') }}</small>
+            <small v-if="scopes.includes('project:auto-grant')">{{ tr('已有项目可不选。新项目沿用所选权限，关闭此选项不会移除已有授权。','Existing projects are optional. New projects inherit selected permissions. Disabling this keeps existing grants.') }}</small>
             <q-select v-if="needsProject" v-model="selectedProjects" multiple use-chips :options="projects" emit-value map-options outlined :label="tr('授权项目（可多选）','Authorized projects')" />
             <small v-for="project in needsProject ? selectedProjects : []" :key="project"><router-link :to="'/admin/projects/' + project + '/edit?tab=tokens'">{{ project }} · {{ tr('管理项目令牌和 Maven 坐标','Manage project tokens and Maven coordinates') }}</router-link></small>
             <small v-if="scopes.includes('maven:publish')">{{ tr('发布的文件可匿名下载。须先由站点管理员绑定坐标。','Published files are public. A site admin must bind the coordinates first.') }}</small>
@@ -95,15 +96,23 @@ const scopes = ref<string[]>([]), extras = ref<string[]>([])
 const choices = computed(() => [
   ...(!props.slug ? [{ id: 'read', label: tr('读取 API 与可访问的依赖','Read API and permitted dependencies') }] : []),
   ...(auth.canPublish ? [
+    ...(!props.slug ? [
+      { id: 'project:create', label: tr('创建新项目','Create projects') },
+      { id: 'project:write', label: tr('编辑项目与版本','Edit projects and versions') },
+      { id: 'project:auto-grant', label: tr('自动授权此密钥创建的新项目','Automatically authorize projects created with this key') },
+    ] : []),
     { id: 'release:write', label: tr('上传文件并发布 Mod','Upload files and publish mods') },
     { id: 'maven:publish', label: tr('发布到公开 Maven','Publish to public Maven') },
   ] : []),
   ...(props.slug ? [{ id: 'project:read', label: tr('读取项目','Read project') }, { id: 'release:publish', label: tr('请求发布（兼容旧令牌）','Request release (legacy)') }] : []),
 ])
-const needsProject = computed(() => !props.slug && scopes.value.some(s => s === 'release:write' || s === 'maven:publish'))
+watch(() => scopes.value.includes('project:create'), enabled => {
+  if (!enabled) scopes.value = scopes.value.filter(s => s !== 'project:auto-grant')
+})
+const needsProject = computed(() => !props.slug && scopes.value.some(s => s === 'project:auto-grant' || s === 'project:write' || s === 'release:write' || s === 'maven:publish'))
 const danger = computed(() => ['revoke','unbind'].includes(mode.value))
 const valid = computed(() => danger.value || (mode.value === 'bind' ? group.value && artifact.value :
-  name.value.trim() && (scopes.value.length || extras.value.length) && (!needsProject.value || selectedProjects.value.length)))
+  name.value.trim() && (scopes.value.length || extras.value.length) && (!needsProject.value || scopes.value.includes('project:auto-grant') || selectedProjects.value.length)))
 const action = computed(() => ({
   create: tr('创建','Create'), edit: tr('保存修改','Save changes'), revoke: tr('确认撤销','Revoke'),
   bind: tr('绑定坐标','Bind coordinate'), unbind: tr('确认解绑','Unbind'),

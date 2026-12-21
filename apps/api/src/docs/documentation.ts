@@ -17,7 +17,7 @@ export function buildDocumentation(baseUrl: string, audience: DocsAudience): Api
   const staff = ['developer', 'admin', 'root'].includes(audience.role)
   const can = (access: DocsAccess, scope?: string) => {
     if (scope && audience.scopes && !audience.scopes.includes('*') && !audience.scopes.includes(scope)) return false
-    if (audience.projectBound && ['publisher', 'admin', 'root', 'setup', 'direct'].includes(access)) return false
+    if (audience.projectBound && scope !== 'project:create' && ['publisher', 'admin', 'root', 'setup', 'direct'].includes(access)) return false
     switch (access) {
       case 'public': case 'ygg': return true
       case 'account': return audience.role !== 'guest'

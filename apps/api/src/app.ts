@@ -215,7 +215,7 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
       if (apiKey) {
         account = await store.getAccount(apiKey.accountId)
         const bound = boundProjects(apiKey.scopes)
-        if (bound.length) c.set('publishProjectSlugs', bound)
+        if (bound.length || apiKey.scopes.includes('project:auto-grant')) c.set('publishProjectSlugs', bound)
         c.set('apiKeyScopes', apiKey.scopes)
         c.set('apiKeyId', apiKey.id)
       } else {
@@ -246,6 +246,9 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     if (!account) return { account: null, error: c.json({ error: { code: 'UNAUTHORIZED', message: '请提供有效的登录凭据' } }, 401) }
     const scopes = c.get('apiKeyScopes') as string[] | undefined
     if (scopes && !scopes.includes(scope) && !scopes.includes('*')) return { account: null, error: c.json({ error: { code: 'SCOPE_REQUIRED', message: `需要 ${scope} 权限` } }, 403) }
+    if (scope === 'project:write' && !projectAllowed(c, c.req.param('slug'))) {
+      return { account: null, error: c.body(null, 403) }
+    }
     return { account, error: null }
   }
   const requireAdmin = async (c: any) => {
@@ -670,14 +673,16 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     const scopes = body.scopes ?? ['read']
     if (!Array.isArray(scopes) || !scopes.length || scopes.length > 20 ||
         scopes.some(s => typeof s !== 'string' || s.startsWith('bound-project:'))) return null
-    const publishing = scopes.includes('maven:publish') || scopes.includes('release:write')
+    const auto = scopes.includes('project:auto-grant')
+    if (auto && !scopes.includes('project:create')) return null
+    const publishing = auto || scopes.includes('project:write') || scopes.includes('maven:publish') || scopes.includes('release:write')
     if (body.projectSlugs !== undefined && body.projectSlug !== undefined) return null
     const requested = body.projectSlugs !== undefined ? body.projectSlugs :
-      body.projectSlug !== undefined ? [body.projectSlug] : undefined
-    if (publishing && requested !== undefined) {
-      if (!Array.isArray(requested) || !requested.length ||
+      body.projectSlug !== undefined ? [body.projectSlug] : auto ? [] : undefined
+    if (publishing && (requested !== undefined || auto)) {
+      if (!Array.isArray(requested) || (!auto && !requested.length) ||
           requested.some(s => typeof s !== 'string' || !s.trim()) ||
-          scopes.some(s => !['read', 'maven:publish', 'release:write'].includes(s))) return null
+          scopes.some(s => !['read', 'maven:publish', 'release:write', 'project:create', 'project:write', 'project:auto-grant'].includes(s))) return null
       const catalog = await getCatalogFor(c)
       const result = new Set<string>(scopes)
       for (const slug of new Set<string>(requested)) {
@@ -687,7 +692,7 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
       }
       return [...result]
     }
-    if (scopes.includes('maven:publish') || (publishing && boundProjects(previous).length)) return null
+    if (scopes.includes('maven:publish') || scopes.includes('project:write') || (publishing && boundProjects(previous).length)) return null
     return [...new Set<string>(scopes)]
   }
   app.patch('/api/v1/account/api-keys/:id', async c => {
@@ -698,8 +703,8 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     if (!key) return c.body(null, 404)
     const input = await c.req.json().catch(() => null)
     const scopes = await accountInput(c, input, key.scopes)
-    if (!Array.isArray(input?.scopes) || !scopes || scopes.some(s => !['read','maven:publish','release:write'].includes(s) && !s.startsWith('bound-project:') && !key.scopes.includes(s)) ||
-        (scopes.includes('release:write') && !boundProjects(scopes).length && !key.scopes.includes('release:write'))) return c.body(null, 400)
+    if (!Array.isArray(input?.scopes) || !scopes || scopes.some(s => !['read', 'maven:publish', 'release:write', 'project:create', 'project:write', 'project:auto-grant'].includes(s) && !s.startsWith('bound-project:') && !key.scopes.includes(s)) ||
+        (scopes.includes('release:write') && !scopes.includes('project:auto-grant') && !boundProjects(scopes).length && !key.scopes.includes('release:write'))) return c.body(null, 400)
     if (!await store.updateCredential(false, account.id, key.id, input.name.trim(), scopes)) return c.body(null, 404)
     return c.json({ ok: true })
   })
@@ -1081,7 +1086,7 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     const existing = await getCatalogFor(c)
     const dependencyErrors = validateDependencies(parsed.data, await getVisibleCatalogFor(c))
     if (dependencyErrors.length) return c.json({ error: { code: 'INVALID_DEPENDENCIES', message: dependencyErrors.join('; ') } }, 400)
-    if (existing.projects.some((project) => project.slug === parsed.data.slug)) return c.json({ error: { code: 'SLUG_EXISTS', message: apiT(c.req.header('accept-language'), 'apiErrors.slugExists') } }, 409)
+    if (existing.projects.some((project) => project.slug === parsed.data.slug || project.id === parsed.data.id)) return c.json({ error: { code: 'SLUG_EXISTS', message: apiT(c.req.header('accept-language'), 'apiErrors.slugExists') } }, 409)
     let ownerId = owner.id
     const ownerType = parsed.data.ownerType ?? 'account'
     if (ownerType === 'organization') {
@@ -1100,6 +1105,11 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     }
     await getAuthStore(c).saveStoredProject(project)
     await getAuthStore(c).setProjectMember(project.id, owner.id, 'owner')
+    const keyId = c.get('apiKeyId')
+    if (keyId && (c as any).get('apiKeyScopes')?.includes('project:auto-grant')) {
+      const granted = await getAuthStore(c).grantCreatedProject(keyId, project.slug)
+      return c.json({ project, granted }, 201)
+    }
     return c.json({ project }, 201)
   })
 
@@ -1117,6 +1127,7 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     const current = existing.projects.find((project) => project.slug === slug)
     if (!current) return c.json({ error: { code: 'NOT_FOUND', message: 'Project not found' } }, 404)
     if (!await canManageProject(c, current)) return c.json({ error: { code: 'FORBIDDEN', message: apiT(c.req.header('accept-language'), 'apiErrors.projectEditForbidden') } }, 403)
+    if (c.get('apiKeyId') && (parsed.data.slug !== slug || parsed.data.id !== current.id)) return c.body(null, 403)
     if (parsed.data.slug !== slug && existing.projects.some((project) => project.slug === parsed.data.slug)) return c.json({ error: { code: 'SLUG_EXISTS', message: apiT(c.req.header('accept-language'), 'apiErrors.newSlugExists') } }, 409)
     if (parsed.data.slug !== slug) await getAuthStore(c).deleteStoredProject(slug)
     let project = { ...parsed.data, ownerType: current.ownerType ?? 'account', ownerId: current.ownerId }
@@ -1514,7 +1525,7 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
     const scopes = Array.isArray(body?.scopes) ? body.scopes.filter((scope): scope is string => typeof scope === 'string' && allowed.has(scope)) : ['release:write']
     const bytes = crypto.getRandomValues(new Uint8Array(32)); let binary = ''; for (const byte of bytes) binary += String.fromCharCode(byte)
     const token = `lpt_${btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '')}`
-    if (scopes.includes('maven:publish') && c.get('apiKeyId')) return c.json({ error: { code: 'LOGIN_REQUIRED', message: 'Use an administrator or project manager login to grant Maven publishing' } }, 403)
+    if (c.get('apiKeyId') && (scopes.includes('maven:publish') || (c as any).get('publishProjectSlugs'))) return c.json({ error: { code: 'LOGIN_REQUIRED', message: 'Use an administrator or project manager login to grant Maven publishing' } }, 403)
     const record = { id: crypto.randomUUID(), projectSlug: project.slug, accountId: auth.account!.id, tokenHash: await hashApiKey(token), name, scopes: scopes.length ? scopes : ['release:write'], createdAt: new Date().toISOString(), revokedAt: null }
     await getAuthStore(c).createProjectPublishToken(record)
     const { tokenHash: _hash, accountId: _account, ...summary } = record

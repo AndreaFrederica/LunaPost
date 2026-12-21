@@ -1,5 +1,12 @@
 # 用 LunaPost API 发布 Minecraft Mod
 
+## 用账号密钥创建项目
+
+在账号设置中勾选「创建新项目」和「自动授权此密钥创建的新项目」，再按需勾选「编辑项目与版本」「上传文件并发布 Mod」。已有项目可以留空。通过 API 配置时可用 `{"name":"CI","scopes":["project:create","project:auto-grant","project:write","release:write"],"projectSlugs":[]}`。
+
+用该密钥调用 `POST /api/v1/admin/projects`，返回 201 且 `granted: true` 时即可继续操作新项目。自动授权只适用于该密钥今后创建的项目。公开 Maven 仍需管理员绑定坐标。
+
+
 本文按 apps/api/src/app.ts 实际路由编写。以下示例在一个 PowerShell 7 会话中运行，目标为生产站点。只想发布公开 Maven 库请看[公开 Maven 发布](publish-public-maven.md)。
 
 ## 1. 取得项目发布令牌

@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { and, asc, count, desc, eq, gt, inArray, isNull, lte, or } from 'drizzle-orm'
+import { and, asc, count, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { AccountMetadata, Project } from '@andrea/contracts'
 import { createSqliteDatabase, type AppSqliteDatabase } from './db/client.js'
 import { accounts as accountsTable, apiKeys as apiKeysTable, sessions as sessionsTable, projectDocuments as projectDocumentsTable, projects as projectsTable, projectFavorites as projectFavoritesTable, downloadEvents as downloadEventsTable, organizations as organizationsTable, organizationMembers as organizationMembersTable, projectMembers as projectMembersTable, notifications as notificationsTable, projectInvitations as projectInvitationsTable, appMeta as appMetaTable, yggSessions as yggSessionsTable, yggRevokedTokens as yggRevokedTokensTable, mojangOauthTokens as mojangOauthTokensTable, projectPublishTokens as projectPublishTokensTable, publishUploads as publishUploadsTable } from './db/schema.js'
@@ -228,6 +228,18 @@ export class SqliteAccountStore implements AccountStore {
     return true
   }
 
+  async grantCreatedProject(id: string, slug: string) {
+    const orm = this.orm
+    const marker = 'bound-project:' + slug
+    const scopes = apiKeysTable.scopes
+    const updated = await orm.update(apiKeysTable).set({
+      scopes: sql`case when exists(select 1 from json_each(${scopes}) where value = ${marker})
+        then ${scopes} else json_insert(${scopes}, '$[#]', ${marker}) end`,
+    }).where(and(eq(apiKeysTable.id, id), isNull(apiKeysTable.revokedAt),
+      sql`exists(select 1 from json_each(${scopes}) where value = 'project:auto-grant')`
+    )).returning({ id: apiKeysTable.id }).get()
+    return !!updated
+  }
   async updateCredential(project: boolean, owner: string, id: string, name: string, scopes: string[]) {
     const orm = this.orm
     const fields = { name, scopes: JSON.stringify(scopes) }

@@ -109,4 +109,17 @@ test('public Maven grants are exact, revocable, project-scoped and immutable', a
   await store.revokeProjectPublishToken(project.slug, key.tokenInfo.id)
   assert.equal((await patch(projectPath, developer, { name: 'CI', scopes: ['maven:publish'] })).status, 404)
   assert.equal((await put(jar, 'abc')).status, 401)
+
+  const auto = { name: 'CI', scopes: ['project:create', 'project:write', 'project:auto-grant', 'release:write'], projectSlugs: [] }
+  assert.equal((await patch(editPath, developer, auto)).status, 200)
+  const save = (item: typeof project, create = false) => app.request('/api/v1/admin/projects' + (create ? '' : '/' + item.slug), {
+    method: create ? 'POST' : 'PUT', headers: { Authorization: bearer }, body: JSON.stringify(item),
+  }, env)
+  assert.equal((await save(project)).status, 403)
+  const fresh = { ...project, id: 'fresh-mod', slug: 'fresh-mod', versions: [] }
+  const result = await save(fresh, true)
+  assert.equal(result.status, 201)
+  assert.equal((await result.json() as { granted: boolean }).granted, true)
+  assert.equal((await save(fresh)).status, 200)
+  assert.equal((await save(project)).status, 403)
 })
