@@ -17,7 +17,7 @@
         <q-form @submit.prevent="save">
       <q-card v-reveal flat bordered class="editor-shell">
         <q-tabs v-model="activeTab" inline-label mobile-arrows outside-arrows class="editor-tabs" active-color="primary" indicator-color="primary">
-          <q-tab name="basic" icon="info" :label="t('projectEditor.tabBasic')" /><q-tab name="gallery" icon="photo_library" :label="t('projectEditor.tabGallery')" /><q-tab name="licenses" icon="gavel" :label="t('projectEditor.license')" /><q-tab name="content" icon="article" :label="t('projectEditor.tabContentLinks')" /><q-tab name="versions" icon="inventory_2" :label="t('projectEditor.tabVersionsFiles')" /><q-tab name="delivery" icon="public" :label="t('projectEditor.tabDelivery')" /><q-tab v-if="!isNew" name="members" icon="group" :label="t('projectEditor.tabMembers')" />
+          <q-tab name="basic" icon="info" :label="t('projectEditor.tabBasic')" /><q-tab name="gallery" icon="photo_library" :label="t('projectEditor.tabGallery')" /><q-tab name="licenses" icon="gavel" :label="t('projectEditor.license')" /><q-tab name="content" icon="article" :label="t('projectEditor.tabContentLinks')" /><q-tab name="versions" icon="inventory_2" :label="t('projectEditor.tabVersionsFiles')" /><q-tab name="delivery" icon="public" :label="t('projectEditor.tabDelivery')" /><q-tab v-if="!isNew" name="tokens" icon="vpn_key" :label="locale === 'zh-CN' ? '令牌与 Maven' : 'Tokens &amp; Maven'" /><q-tab v-if="!isNew" name="members" icon="group" :label="t('projectEditor.tabMembers')" />
         </q-tabs>
         <q-separator />
         <q-tab-panels v-model="activeTab" animated keep-alive class="editor-panels">
@@ -221,6 +221,9 @@
             </FormSection>
           </q-tab-panel>
 
+          <q-tab-panel v-if="!isNew" name="tokens">
+            <CredentialPanel :slug="String(route.params.slug)" />
+          </q-tab-panel>
           <q-tab-panel v-if="!isNew" name="members">
             <FormSection :title="t('projectEditor.members')" :description="t('projectEditor.membersDesc')">
               <FormItemCard :title="t('projectEditor.inviteMember')" :description="t('projectEditor.searchAccountsHint')">
@@ -274,6 +277,7 @@
 </template>
 
 <script setup lang="ts">
+import CredentialPanel from "../components/CredentialPanel.vue"
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { CdnRule, FileRecord, LicenseRecord, Project, ProjectLink, Version } from '@andrea/contracts'
@@ -302,7 +306,7 @@ import { vReveal } from '../lib/scroll-reveal'
 
 const { t, locale, roleLabel, versionTypeLabel } = useI18n(); const route = useRoute(); const router = useRouter(); const auth = useAuthStore(); const saving = ref(false); const error = ref(''); const jsonError = ref(''); const uploadActive = ref(false); const uploadProgress = ref(0); const uploadLabel = ref('')
 const previewStats = ref({ downloads: 0, followers: 0 })
-const isNew = computed(() => route.path === '/admin/projects/new' || route.params.slug === 'new'); const activeTab = ref<'basic' | 'gallery' | 'licenses' | 'content' | 'versions' | 'delivery' | 'members'>('basic'); const versionMode = ref<'visual' | 'source'>('visual'); const visualVersions = ref<Version[]>([]); const versionsJson = ref('[]')
+const isNew = computed(() => route.path === '/admin/projects/new' || route.params.slug === 'new'); const activeTab = ref<'basic' | 'gallery' | 'licenses' | 'content' | 'versions' | 'delivery' | 'members' | 'tokens'>(route.query.tab === 'tokens' && !isNew.value ? 'tokens' : 'basic'); const versionMode = ref<'visual' | 'source'>('visual'); const visualVersions = ref<Version[]>([]); const versionsJson = ref('[]')
 const versionTypes = computed(() => [{ label: t('project.versionType.release'), value: 'release' }, { label: t('project.versionType.beta'), value: 'beta' }, { label: t('project.versionType.alpha'), value: 'alpha' }]); const fileTypes = computed(() => [{ label: t('projectEditor.fileMod'), value: 'mod' }, { label: t('projectEditor.resourcePack'), value: 'required-resource-pack' }, { label: t('projectEditor.optionalResourcePack'), value: 'optional-resource-pack' }, { label: t('projectEditor.sourceArchive'), value: 'source-jar' }, { label: t('projectEditor.otherFile'), value: 'unknown' }]); const sourceTypes = computed(() => [{ label: t('projectEditor.githubRelease'), value: 'github_release' }, { label: t('projectEditor.customHttp'), value: 'custom_http' }, { label: t('project.sourceManaged'), value: 'managed' }])
 const types = computed(() => [{ label: t('projectEditor.fileMod'), value: 'mod' }, { label: t('projectEditor.modpack'), value: 'modpack' }, { label: t('projectEditor.resourcePack'), value: 'resourcepack' }, { label: t('projectEditor.shader'), value: 'shader' }, { label: t('discover.plugins'), value: 'plugin' }, { label: t('discover.tools'), value: 'tool' }]); const environmentTypes = computed(() => [{ label: t('common.required'), value: 'required' }, { label: t('common.optional'), value: 'optional' }, { label: t('common.unsupported'), value: 'unsupported' }, { label: t('common.unknown'), value: 'unknown' }]); const statusOptions = computed(() => [{ label: t('status.approved'), value: 'approved' }, { label: t('status.pending'), value: 'pending' }, { label: t('status.draft'), value: 'draft' }, { label: t('status.archived'), value: 'archived' }])
 const form = reactive({ id: '', title: '', slug: '', type: 'mod', ownerId: '', description: '', body: '', categories: '', keywords: '', clientSide: 'unknown', serverSide: 'unknown', status: 'approved', featured: false, iconUrl: '', iconUrls: '', repositoryUrl: '', sourceUrl: '', issuesUrl: '', discordUrl: '', donationUrls: '', license: '', wikiUrl: '', wikiHtml: '', homepageHtml: '', loaders: '', gameVersions: '' }); const licenses = ref<LicenseRecord[]>([]); const galleryUrls = ref<string[]>([]); const members = ref<ProjectMember[]>([]); const roleLabels = computed<Record<string, string>>(() => ({ owner: t('project.role.owner'), admin: t('project.role.admin'), editor: t('project.role.editor'), reviewer: t('project.role.reviewer'), member: t('project.role.member') })); const inviteEmail = ref(''); const inviteRole = ref<'admin' | 'editor' | 'reviewer' | 'member'>('editor'); const inviteMessage = ref(''); const inviting = ref(false); const usersLoading = ref(false); const memberRoleOptions = computed(() => [{ label: t('project.role.admin'), value: 'admin' }, { label: t('project.role.editor'), value: 'editor' }, { label: t('project.role.reviewer'), value: 'reviewer' }, { label: t('project.role.member'), value: 'member' }]); const userOptions = ref<UserSearchResult[]>([]); const customLinks = ref<ProjectLink[]>([]); const cdnRules = ref<CdnRule[]>([]); const organizations = ref<Awaited<ReturnType<typeof listOrganizations>>['organizations']>([]); const ownerOptions = computed(() => [{ label: t('projectEditor.myAccount'), value: '' }, ...organizations.value.map((organization) => ({ label: t('projectEditor.organizationOption', { name: organization.name }), value: organization.id }))])

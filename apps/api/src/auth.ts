@@ -67,6 +67,8 @@ export interface AccountStore {
   setAccountVerified(id: string, verifiedAt: string | null): Promise<boolean>
   updateAccountMetadata(id: string, metadata: AccountMetadata): Promise<boolean>
   deleteAccount(id: string): Promise<boolean>
+  updateCredential(project: boolean, owner: string, id: string, name: string, scopes: string[]): Promise<boolean>
+  mavenBindings(owner: string): Promise<string[]>
   listApiKeys(accountId: string): Promise<ApiKeySummary[]>
   findApiKey(keyHash: string): Promise<ApiKeyRecord | null>
   createProjectPublishToken(token: ProjectPublishToken): Promise<void>
@@ -262,6 +264,15 @@ export class MemoryAccountStore implements AccountStore {
     return existed
   }
 
+  async updateCredential(project: boolean, owner: string, id: string, name: string, scopes: string[]) {
+    const item = project ? this.publishTokens.get(id) : this.apiKeys.get(id)
+    if (!item || item.revokedAt || ('projectSlug' in item ? item.projectSlug : item.accountId) !== owner) return false
+    Object.assign(item, { name, scopes })
+    return true
+  }
+  async mavenBindings(owner: string) {
+    return [...this.appSettings].filter(([k,v]) => k.startsWith('maven-owner:') && v === owner).map(([k]) => k.slice(12))
+  }
   async listApiKeys(accountId: string) {
     return [...this.apiKeys.values()]
       .filter((key) => key.accountId === accountId)
@@ -445,6 +456,18 @@ export class D1AccountStore implements AccountStore {
     return Number(result.meta?.changes ?? 0) > 0
   }
 
+  async updateCredential(project: boolean, owner: string, id: string, name: string, scopes: string[]) {
+    const orm = drizzle(this.db as unknown as D1Database)
+    const fields = { name, scopes: JSON.stringify(scopes) }
+    const updated = project
+      ? await orm.update(projectPublishTokensTable).set(fields).where(and(eq(projectPublishTokensTable.projectSlug, owner), eq(projectPublishTokensTable.id, id), isNull(projectPublishTokensTable.revokedAt))).returning({ id: projectPublishTokensTable.id }).get()
+      : await orm.update(apiKeysTable).set(fields).where(and(eq(apiKeysTable.accountId, owner), eq(apiKeysTable.id, id), isNull(apiKeysTable.revokedAt))).returning({ id: apiKeysTable.id }).get()
+    return !!updated
+  }
+  async mavenBindings(owner: string) {
+    const rows = await drizzle(this.db as unknown as D1Database).select({ key: appMetaTable.key }).from(appMetaTable).where(eq(appMetaTable.value, owner)).all()
+    return rows.filter(r => r.key.startsWith('maven-owner:')).map(r => r.key.slice(12))
+  }
   async listApiKeys(accountId: string) {
     const rows = await drizzle(this.db as unknown as D1Database).select({ id: apiKeysTable.id, name: apiKeysTable.name, scopes: apiKeysTable.scopes, createdAt: apiKeysTable.createdAt, revokedAt: apiKeysTable.revokedAt }).from(apiKeysTable).where(eq(apiKeysTable.accountId, accountId)).orderBy(desc(apiKeysTable.createdAt)).all()
     return rows.map((key) => ({ ...key, scopes: JSON.parse(key.scopes) as string[] }))
@@ -460,7 +483,7 @@ export class D1AccountStore implements AccountStore {
   }
   async createProjectPublishToken(token: ProjectPublishToken) { await drizzle(this.db as unknown as D1Database).insert(projectPublishTokensTable).values({ id: token.id, projectSlug: token.projectSlug, accountId: token.accountId, tokenHash: token.tokenHash, name: token.name, scopes: JSON.stringify(token.scopes), createdAt: token.createdAt, revokedAt: token.revokedAt }).run() }
   async findProjectPublishToken(tokenHash: string) { const row = await drizzle(this.db as unknown as D1Database).select().from(projectPublishTokensTable).where(and(eq(projectPublishTokensTable.tokenHash, tokenHash), isNull(projectPublishTokensTable.revokedAt))).get(); return row ? { ...row, scopes: JSON.parse(row.scopes) as string[] } : null }
-  async listProjectPublishTokens(projectSlug: string) { const rows = await drizzle(this.db as unknown as D1Database).select().from(projectPublishTokensTable).where(eq(projectPublishTokensTable.projectSlug, projectSlug)).orderBy(desc(projectPublishTokensTable.createdAt)).all(); return rows.map((row) => ({ ...row, scopes: JSON.parse(row.scopes) })) }
+  async listProjectPublishTokens(projectSlug: string) { const rows = await drizzle(this.db as unknown as D1Database).select().from(projectPublishTokensTable).where(eq(projectPublishTokensTable.projectSlug, projectSlug)).orderBy(desc(projectPublishTokensTable.createdAt)).all(); return rows.map(({ tokenHash: _hash, accountId: _owner, ...row }) => ({ ...row, scopes: JSON.parse(row.scopes) })) }
   async revokeProjectPublishToken(projectSlug: string, id: string) { const result = await drizzle(this.db as unknown as D1Database).update(projectPublishTokensTable).set({ revokedAt: new Date().toISOString() }).where(and(eq(projectPublishTokensTable.id, id), eq(projectPublishTokensTable.projectSlug, projectSlug), isNull(projectPublishTokensTable.revokedAt))).run(); return Number(result.meta?.changes ?? 0) > 0 }
 
   async revokeApiKey(accountId: string, id: string) {

@@ -228,6 +228,18 @@ export class SqliteAccountStore implements AccountStore {
     return true
   }
 
+  async updateCredential(project: boolean, owner: string, id: string, name: string, scopes: string[]) {
+    const orm = this.orm
+    const fields = { name, scopes: JSON.stringify(scopes) }
+    const updated = project
+      ? await orm.update(projectPublishTokensTable).set(fields).where(and(eq(projectPublishTokensTable.projectSlug, owner), eq(projectPublishTokensTable.id, id), isNull(projectPublishTokensTable.revokedAt))).returning({ id: projectPublishTokensTable.id }).get()
+      : await orm.update(apiKeysTable).set(fields).where(and(eq(apiKeysTable.accountId, owner), eq(apiKeysTable.id, id), isNull(apiKeysTable.revokedAt))).returning({ id: apiKeysTable.id }).get()
+    return !!updated
+  }
+  async mavenBindings(owner: string) {
+    const rows = await this.orm.select({ key: appMetaTable.key }).from(appMetaTable).where(eq(appMetaTable.value, owner)).all()
+    return rows.filter(r => r.key.startsWith('maven-owner:')).map(r => r.key.slice(12))
+  }
   async listApiKeys(accountId: string) {
     const rows = await this.orm.select({ id: apiKeysTable.id, name: apiKeysTable.name, scopes: apiKeysTable.scopes, createdAt: apiKeysTable.createdAt, revokedAt: apiKeysTable.revokedAt }).from(apiKeysTable).where(eq(apiKeysTable.accountId, accountId)).orderBy(desc(apiKeysTable.createdAt)).all()
     return rows.map((key) => ({ ...key, scopes: JSON.parse(key.scopes) as string[] }))
@@ -243,7 +255,7 @@ export class SqliteAccountStore implements AccountStore {
   }
   async createProjectPublishToken(token: ProjectPublishToken) { await this.orm.insert(projectPublishTokensTable).values({ id: token.id, projectSlug: token.projectSlug, accountId: token.accountId, tokenHash: token.tokenHash, name: token.name, scopes: JSON.stringify(token.scopes), createdAt: token.createdAt, revokedAt: token.revokedAt }).run() }
   async findProjectPublishToken(tokenHash: string) { const row = await this.orm.select().from(projectPublishTokensTable).where(and(eq(projectPublishTokensTable.tokenHash, tokenHash), isNull(projectPublishTokensTable.revokedAt))).get(); return row ? { ...row, scopes: JSON.parse(row.scopes) as string[] } : null }
-  async listProjectPublishTokens(projectSlug: string) { const rows = await this.orm.select().from(projectPublishTokensTable).where(eq(projectPublishTokensTable.projectSlug, projectSlug)).orderBy(desc(projectPublishTokensTable.createdAt)).all(); return rows.map((row) => ({ ...row, scopes: JSON.parse(row.scopes) })) }
+  async listProjectPublishTokens(projectSlug: string) { const rows = await this.orm.select().from(projectPublishTokensTable).where(eq(projectPublishTokensTable.projectSlug, projectSlug)).orderBy(desc(projectPublishTokensTable.createdAt)).all(); return rows.map(({ tokenHash: _hash, accountId: _owner, ...row }) => ({ ...row, scopes: JSON.parse(row.scopes) })) }
   async revokeProjectPublishToken(projectSlug: string, id: string) { const existing = await this.orm.select({ id: projectPublishTokensTable.id }).from(projectPublishTokensTable).where(and(eq(projectPublishTokensTable.id, id), eq(projectPublishTokensTable.projectSlug, projectSlug), isNull(projectPublishTokensTable.revokedAt))).get(); if (!existing) return false; await this.orm.update(projectPublishTokensTable).set({ revokedAt: new Date().toISOString() }).where(eq(projectPublishTokensTable.id, id)).run(); return true }
 
   async revokeApiKey(accountId: string, id: string) {

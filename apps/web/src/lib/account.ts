@@ -17,6 +17,7 @@ const request = async <T>(path: string, options?: RequestInit): Promise<T> => {
   return body as T
 }
 
+export const credentialRequest = request
 export type ApiKeySummary = { id: string; name: string; scopes: string[]; createdAt: string; revokedAt: string | null }
 export const listApiKeys = () => request<{ apiKeys: ApiKeySummary[] }>('/api/v1/account/api-keys')
 export const createApiKey = (name: string) => request<{ apiKey: ApiKeySummary; token: string }>('/api/v1/account/api-keys', { method: 'POST', body: JSON.stringify({ name, scopes: ['read'] }) })

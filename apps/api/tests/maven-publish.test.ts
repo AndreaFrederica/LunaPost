@@ -54,12 +54,31 @@ test('public Maven grants are exact, revocable, project-scoped and immutable', a
   const put = (path: string, body: string, Authorization = 'Basic ' + btoa('lunapost:' + key.token)) =>
     app.request(root + path, { method: 'PUT', headers: { Authorization, 'Content-Length': String(body.length) }, body }, env)
   const jar = 'demo/1/demo-1.jar'
+  const patch = (path: string, authorization: string, body: object) =>
+    app.request(path, { method: 'PATCH', headers: { Authorization: authorization }, body: JSON.stringify(body) }, env)
+  const projectPath = '/api/v1/projects/example-mod/publish-tokens/' + key.tokenInfo.id
+  const accountPath = '/api/v1/account/api-keys'
+  const created = await app.request(accountPath, { method: 'POST', headers: { Authorization: developer },
+    body: JSON.stringify({ name: 'GitHub', scopes: ['read'] }) }, env)
+  const legacy = await created.json() as { token: string; apiKey: { id: string } }
+  const editPath = accountPath + '/' + legacy.apiKey.id
+  const change = { name: 'Mod CI', scopes: ['read', 'maven:publish'], projectSlug: project.slug }
+  const bearer = 'Bearer ' + legacy.token
+  assert.equal((await patch(editPath, bearer, change)).status, 403)
+  assert.equal((await patch(editPath, admin, change)).status, 404)
+  assert.equal((await patch(editPath, developer, { ...change, projectSlug: '' })).status, 400)
+  assert.equal((await patch(editPath, developer, change)).status, 200)
   assert.equal((await bind(developer, project.slug)).status, 403)
   assert.equal((await put(jar, 'abc')).status, 403)
   assert.equal((await bind(admin, project.slug)).status, 200)
   assert.equal((await put(jar, 'abc', 'Bearer ' + (await issue('release:write')).token)).status, 403)
   assert.equal((await put('other/1/other-1.jar', 'abc')).status, 403)
-  assert.equal((await put(jar, 'abc')).status, 201)
+  assert.equal((await put(jar, 'abc', bearer)).status, 201)
+  assert.equal((await patch(editPath, developer, { name: 'GitHub', scopes: ['read'] })).status, 200)
+  assert.equal((await put(jar, 'abc', bearer)).status, 403)
+  assert.equal((await patch(projectPath, developer, { name: 'CI', scopes: ['release:write'] })).status, 200)
+  assert.equal((await put(jar, 'abc')).status, 403)
+  assert.equal((await patch(projectPath, developer, { name: 'CI', scopes: ['maven:publish'] })).status, 200)
   assert.equal((await put(jar, 'abc')).status, 204)
   assert.equal((await put(jar, 'xyz')).status, 409)
   assert.equal((await put(jar + '.sha1', 'bad')).status, 422)
@@ -72,5 +91,6 @@ test('public Maven grants are exact, revocable, project-scoped and immutable', a
   assert.equal((await put(jar, 'abc')).status, 403)
   await bind(admin, project.slug)
   await store.revokeProjectPublishToken(project.slug, key.tokenInfo.id)
+  assert.equal((await patch(projectPath, developer, { name: 'CI', scopes: ['maven:publish'] })).status, 404)
   assert.equal((await put(jar, 'abc')).status, 401)
 })

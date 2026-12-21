@@ -2,6 +2,15 @@
 
 推荐使用项目令牌和 Gradle 原生 maven-publish。公开仓库匿名可读。发布到这里不会创建 Mod 项目版本，要同时在网站上架请接着使用 [Mod 发布 API](publish-mod.md)。开发者获取站内 Maven 依赖使用独立的账号 read Key，详见[下载手册](maven.md)。
 
+## 网页配置与旧密钥升级
+
+1. 站点管理员打开「托管项目 → 编辑项目 → 令牌与 Maven」，绑定准确的 Group ID 和 Artifact ID。
+2. 使用已有项目令牌时，在同一页面点击「编辑」。使用账号 API 密钥时，前往[账号设置](https://lunapost.sirrus.cc/account)，按名称、创建时间和 ID 选择有效密钥，点击「编辑」。
+3. 勾选「发布到公开 Maven」。账号密钥还需指定授权项目。需要同时发布 Mod 时保留「上传文件并发布 Mod」，需要读取开发者仓库时保留账号密钥的 read 权限。
+4. 保存后原值继续有效，不需要替换 GitHub Secret。确认只有可信构建持有该密钥。若同一密钥已分发给启动器用户，另建独立的发布令牌。撤销无法恢复。
+
+网页完成授权和令牌设置后，直接跳到第三步。以下前两步是 API 操作方式。
+
 ## 第一步：站点管理员绑定坐标
 
 在 LunaPost 中先创建或选择项目。以下示例使用 PowerShell 7，需要把 my-mod、com.example、my-library 换成自己的项目 slug、groupId 和 artifactId。一个坐标只能归属一个项目。一个项目可以绑定多个坐标。不要把项目展示名当成 slug。
@@ -102,7 +111,7 @@ $env:LUNAPOST_PUBLISH_TOKEN | gh secret set LUNAPOST_PUBLISH_TOKEN --repo OWNER/
 
 在[公开仓库](https://lunapost.sirrus.cc/maven?repo=releases)搜索 artifact 或打开 `https://lunapost.sirrus.cc/api/maven/releases/com/example/my-library/maven-metadata.xml`。目录索引缓存约一分钟。下载无需认证，Gradle 依赖示例为 `implementation("com.example:my-library:1.2.3")`。
 
-- 401 表示凭据缺失、无效或已撤销。HTTP PUT 支持 Basic 用户名 lunapost、密码为项目令牌，也支持 Bearer 项目令牌。账号 read Key 不可用于上传。
+- 401 表示凭据缺失、无效或已撤销。已指定项目且授予发布权限的账号密钥也可用于此处。HTTP PUT 支持 Basic 用户名 lunapost、密码为项目令牌，也支持 Bearer 项目令牌。仅有 read 权限的账号密钥不可用于上传。
 - 403 检查项目授权、签发人权限和 maven:publish。绑定以 groupId 加 artifactId 精确匹配，不允许通配。
 - 404 检查路径、扩展名和版本。不支持 -SNAPSHOT。支持 jar、pom、module、aar、zip、签名和常见校验文件。
 - 409 检查同名文件是否已有不同内容，或版本列表是否已变化。文件按路径只写一次，相同字节可重试。不同内容请升版。上传不是整批事务，中断后可能有部分文件可见。重试请保持原始字节。
