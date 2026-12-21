@@ -10,12 +10,13 @@ import { accountView, createJwt, D1AccountStore, hashApiKey, hashPassword, hashS
 import { registerModrinthCompat } from './modrinth-compat.js'
 import { registerDownloads } from './downloads.js'
 import { R2Storage, StoragePool, TencentCosStorage, type StorageAdapter, type StorageProviderConfig, type StorageSyncResult } from './storage.js'
-import { registerMaven, registerProjectMaven } from './maven.js'
+import { developerBrowserIndex, registerMaven, registerProjectMaven } from './maven.js'
 import { registerYgg } from './ygg.js'
 import { registerMojang } from './mojang.js'
 import { buildDocumentation, documentationMarkdown } from './docs/documentation.js'
 
 export type AppEnv = {
+  Variables: { apiKeyId?: string }
   Bindings: {
     CURSEFORGE_API_KEY?: string
     CATALOG_JSON?: string
@@ -1568,6 +1569,14 @@ export const createApp = (options: { authStore?: AccountStore; storage?: Storage
   registerDownloads(app, (c) => getVisibleCatalogFor(c), async (c, event) => {
     const account = await getCurrentAccount(c)
     await getAuthStore(c).recordDownload({ ...event, id: crypto.randomUUID(), accountId: account?.id ?? null, createdAt: new Date().toISOString() })
+  })
+  app.get('/api/v1/account/maven-index', async c => {
+    c.header('Cache-Control', 'private, no-store')
+    c.header('Vary', 'Cookie, Authorization')
+    const account = await getCurrentAccount(c)
+    if (!account) return c.body(null, 401)
+    if (!canPublishAccount(account) || c.get('apiKeyId')) return c.body(null, 403)
+    return c.json(developerBrowserIndex(await getCatalogFor(c)))
   })
   registerMaven(app)
   registerProjectMaven(app, getCatalogFor, async (c, token) => {

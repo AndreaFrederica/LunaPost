@@ -78,6 +78,36 @@ function developerKey(header = '') {
   }
 }
 
+function projectPom(artifact: string, version: string, extension: string) {
+  return '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>' +
+    '<groupId>cc.sirrus.lunapost</groupId><artifactId>' + artifact + '</artifactId><version>' + version +
+    '</version><packaging>' + extension + '</packaging></project>'
+}
+
+export function developerBrowserIndex(catalog: Catalog) {
+  const objects: { path: string; size?: number; uploaded?: string; coordinate?: string; preview?: string }[] = []
+  const entries = []
+  for (const project of catalog.projects) {
+    for (const item of projectArtifacts(project)) {
+      const { artifact, version, coordinate, file, extension } = item
+      const folder = groupPath + artifact + '/' + version + '/'
+      const uploaded = item.release.publishedAt
+      const path = folder + item.name
+      objects.push({ path, size: file.size, uploaded, coordinate })
+      for (const algo of ['sha1', 'sha512'] as const) {
+        const preview = file[algo]
+        if (preview) objects.push({ path: path + '.' + algo, size: preview.length, uploaded, preview })
+      }
+      if (item.classifier) continue
+      const pom = folder + artifact + '-' + version + '.pom'
+      const preview = projectPom(artifact, version, extension)
+      objects.push({ path: pom, uploaded, coordinate, preview, size: preview.length })
+      entries.push({ group: 'cc.sirrus.lunapost', artifact, version, path: pom, coordinate })
+    }
+  }
+  return { objects, entries }
+}
+
 export function registerProjectMaven(app: Hono<AppEnv>,
   catalog: (c: Context<AppEnv>) => Promise<Catalog>,
   authorize: (c: Context<AppEnv>, token: string) => Promise<200 | 401 | 403>) {
@@ -120,8 +150,7 @@ export function registerProjectMaven(app: Hono<AppEnv>,
     const primary = items.find(i => i.version === version && !i.classifier)
     if (!primary) return c.notFound()
     if (name === artifact + '-' + version + '.pom') {
-      return xml('<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>' +
-        group + '<version>' + version + '</version><packaging>' + primary.extension + '</packaging></project>')
+      return xml(projectPom(artifact, version, primary.extension))
     }
     const item = items.find(i => i.version === version && i.name === name.replace(/\.(sha1|sha512)$/, ''))
     if (!item) return c.notFound()

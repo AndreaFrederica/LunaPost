@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { MemoryAccountStore, hashApiKey } from '../src/auth.js'
+import { MemoryAccountStore, hashApiKey, createJwt } from '../src/auth.js'
 import { createApp } from '../src/app.js'
 
 test('only public Maven release files and coordinates are accessible', async () => {
@@ -54,6 +54,17 @@ test('developer Maven resolves only listed approved artifacts with a live read k
   const env = { CATALOG_JSON: JSON.stringify({ schemaVersion: 1, generatedAt: createdAt, catalogRevision: 'test', projects: [project] }) }
   const request = (path: string, Authorization = 'Bearer developer', method = 'GET') =>
     app.request('/api/maven/lunapost/' + path, { method, headers: { Authorization } }, env)
+  const browse = (Cookie = '') => app.request('/api/v1/account/maven-index', { headers: { Cookie } }, { ...env, JWT_SECRET: 'fixture' })
+  const session = async (role: 'developer' | 'user') => 'mp_access=' + await createJwt({ sub: role, role, email: role + '@example.org' }, 'fixture')
+  assert.equal((await browse()).status, 401)
+  assert.equal((await browse(await session('user'))).status, 403)
+  const responseIndex = await browse(await session('developer'))
+  assert.equal(responseIndex.headers.get('cache-control'), 'private, no-store')
+  const browser = await responseIndex.json() as { entries: unknown[]; objects: { path: string }[] }
+  assert.equal(browser.entries.length, 1)
+  assert.equal(browser.objects.length, 3)
+  assert.ok(browser.objects.some(o => o.path.endsWith('.zip')))
+  assert.equal((await app.request('/api/maven/lunapost/index.json', { headers: { Cookie: await session('developer') } }, env)).status, 401)
   const base = 'cc/sirrus/lunapost/demo/'
   const jar = base + '1.2/demo-1.2.jar'
   assert.equal((await request(jar, '')).status, 401)

@@ -2,7 +2,7 @@
   <div class="browser">
     <div class="trail">
       <q-icon name="folder_open" size="20px" />
-      <router-link :to="link('')">releases</router-link>
+      <router-link :to="link('')">{{ repo }}</router-link>
       <template v-for="crumb in crumbs" :key="crumb.path">
         <span>/</span><router-link :to="link(crumb.path)">{{ crumb.name }}</router-link>
       </template>
@@ -35,9 +35,10 @@
         </router-link>
         <div v-for="file in visible" :key="file.path" class="line">
           <button class="name" @click="openFile(file)"><q-icon :name="icon(file.path)" />{{ name(file.path) }}</button>
-          <span :title="file.size + ' B'">{{ size(file.size) }}</span>
+          <span :title="file.size == null ? '' : file.size + ' B'">{{ size(file.size) }}</span>
           <time :datetime="file.uploaded">{{ date(file.uploaded) }}</time>
-          <a :href="root + file.path" :download="name(file.path)" :title="tr('下载','Download') + ' ' + name(file.path)"><q-icon name="download" size="19px" /></a>
+          <button v-if="file.coordinate" :title="tr('复制坐标','Copy coordinate')" @click="emit('copy', file.coordinate)"><q-icon :name="copied === file.coordinate ? 'done' : 'content_copy'" /></button>
+          <a v-else-if="repo === 'releases'" :href="root + file.path" :download="name(file.path)" :title="tr('下载','Download') + ' ' + name(file.path)"><q-icon name="download" size="19px" /></a>
         </div>
         <div v-if="!loading && !visible.length && !folders.length" class="notice">{{ !current ? tr('目录不存在','Folder not found') : tr('没有匹配的内容','No entries') }}</div>
       </main>
@@ -47,7 +48,8 @@
         <div class="row items-center no-wrap"><q-icon :name="icon(selected.path)" size="24px" class="q-mr-sm" /><strong class="col">{{ name(selected.path) }}</strong><q-btn round flat dense icon="close" v-close-popup /></div>
         <p>{{ size(selected.size) }} · {{ date(selected.uploaded) }}</p>
         <div class="row q-gutter-sm">
-          <q-btn color="primary" no-caps icon="download" :href="root + selected.path" :download="name(selected.path)" :label="tr('下载','Download')" />
+          <q-btn v-if="selected.coordinate" color="primary" no-caps icon="content_copy" :label="selected.coordinate" @click="emit('copy',selected.coordinate)" />
+          <q-btn v-if="repo === 'releases'" color="primary" no-caps icon="download" :href="root + selected.path" :download="name(selected.path)" :label="tr('下载','Download')" />
           <q-btn flat no-caps :icon="copied === root + selected.path ? 'done' : 'link'" :label="tr('复制下载链接','Copy URL')" @click="emit('copy',root + selected.path)" />
         </div>
         <q-linear-progress v-if="reading" indeterminate class="q-mt-md" />
@@ -63,9 +65,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-type Entry = { path: string; size: number; uploaded: string }
+type Entry = { path: string; size?: number; uploaded?: string; coordinate?: string; preview?: string }
 type Folder = { label: string; path: string; children: Folder[]; items: Entry[] }
-const props = defineProps<{ files: Entry[]; root: string; zh: boolean; loading: boolean; failed: boolean; copied: string }>()
+const props = defineProps<{ repo: string; files: Entry[]; root: string; zh: boolean; loading: boolean; failed: boolean; copied: string }>()
 const emit = defineEmits<{ copy: [value: string]; retry: [] }>()
 const tr = (zh: string, en: string) => props.zh ? zh : en
 const route = useRoute()
@@ -73,7 +75,7 @@ const router = useRouter()
 const name = (s: string) => s.split('/').pop()!
 const parent = (s: string) => s.split('/').slice(0,-1).join('/')
 const dir = computed(() => typeof route.query.dir === 'string' ? route.query.dir : '')
-const link = (path: string) => ({ path: '/maven', query: path ? { dir: path } : {} })
+const link = (path: string) => ({ path: '/maven', query: { repo: props.repo, dir: path || undefined } })
 const share = computed(() => new URL(router.resolve(link(dir.value)).href, location.origin).href)
 const select = (path: string | null) => { if (path != null) void router.push(link(path)) }
 const search = ref('')
@@ -85,7 +87,7 @@ const crumbs = computed(() => {
 const catalog = computed(() => {
   const map = new Map<string, Folder>()
   function add(path: string): Folder {
-    const folder = { label: name(path) || 'releases', path, children: [], items: [] }
+    const folder = { label: name(path) || props.repo, path, children: [], items: [] }
     map.set(path,folder)
     return folder
   }
@@ -106,7 +108,8 @@ const catalog = computed(() => {
   return map
 })
 watch(() => props.loading, pending => {
-  if (!pending && catalog.value.size <= 20) expanded.value = [...catalog.value.keys()]
+  if (!pending) expanded.value = [...catalog.value.keys()].filter(path =>
+    catalog.value.size <= 20 || path.split('/').length <= 3 || dir.value.startsWith(path + '/') || path === dir.value)
 }, { immediate: true })
 const tree = computed(() => catalog.value.get('')!)
 const current = computed(() => catalog.value.get(dir.value))
@@ -123,8 +126,8 @@ const closeFile = () => router.replace(link(dir.value))
 const checksum = /\.(sha1|sha256|sha512|md5)$/
 const text = /\.(xml|pom|asc|module)$/
 const icon = (path: string) => checksum.test(path) ? 'fingerprint' : path.endsWith('.asc') ? 'verified_user' : text.test(path) ? 'code' : 'inventory_2'
-const size = (n: number) => n < 1024 ? n + ' B' : n < 1048576 ? (n/1024).toFixed(1) + ' KiB' : (n/1048576).toFixed(2) + ' MiB'
-const date = (s: string) => new Date(s).toLocaleString(tr('zh-CN','en-GB'), { dateStyle: 'short', timeStyle: 'short' })
+const size = (n?: number) => n == null ? '—' : n < 1024 ? n + ' B' : n < 1048576 ? (n/1024).toFixed(1) + ' KiB' : (n/1048576).toFixed(2) + ' MiB'
+const date = (s?: string) => !s ? '—' : new Date(s).toLocaleString(tr('zh-CN','en-GB'), { dateStyle: 'short', timeStyle: 'short' })
 const reading = ref(false)
 const blocks = ref<{ label: string; text: string }[]>([])
 watch(selected, async (item, _, cleanup) => {
@@ -138,7 +141,8 @@ watch(selected, async (item, _, cleanup) => {
   reading.value = true
   const data = await Promise.all(paths.map(async f => {
     const label = f.path.split('.').pop()!.toUpperCase()
-    if (f.size > 524288) return { label, text: tr('超过 512 KiB，请下载查看','Over 512 KiB. Download to view.') }
+    if (f.preview) return { label, text: f.preview }
+    if ((f.size ?? 0) > 524288) return { label, text: tr('超过 512 KiB，请下载查看','Over 512 KiB. Download to view.') }
     try {
       const response = await fetch(props.root + f.path, { signal: ctl.signal })
       return { label, text: response.ok ? (await response.text()).trim() : '' }
